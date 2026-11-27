@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -78,66 +79,96 @@ class RetrievalConfig(BaseModel):
         return self
 
 
+def _normalize_base_url(value: str) -> str:
+    if not value.startswith(("https://", "http://")):
+        raise ValueError("must start with http:// or https://")
+    return value.rstrip("/")
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     corpus_path: Path
     generation_model: str = Field(min_length=1)
     embedding_model: str = Field(min_length=1)
-    gateway_base_url: str = DEFAULT_GATEWAY_URL
+    gateway_base_url: Annotated[str, AfterValidator(_normalize_base_url)] = (
+        DEFAULT_GATEWAY_URL
+    )
     state_path: Path = Path(".rag-state")
     chunking: ChunkingConfig = ChunkingConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     generation: GenerationConfig
     api_key: str = Field(repr=False, min_length=1)
 
-    @field_validator("gateway_base_url")
-    @classmethod
-    def normalize_base_url(cls, value: str) -> str:
-        if not value.startswith(("https://", "http://")):
-            raise ValueError("must start with http:// or https://")
-        return value.rstrip("/")
+
+class CorpusSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: Path
 
 
-def _table(data: dict[str, Any], name: str) -> dict[str, Any]:
-    value = data.get(name, {})
-    if not isinstance(value, dict):
-        raise ConfigurationError(f"[{name}] must be a TOML table")
-    return value
+class ModelsSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    generation: str = Field(min_length=1)
+    embedding: str = Field(min_length=1)
 
 
-def load_config(path: Path, environ: dict[str, str] | None = None) -> AppConfig:
-    env = os.environ if environ is None else environ
+class GatewaySection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: Annotated[str, AfterValidator(_normalize_base_url)] = DEFAULT_GATEWAY_URL
+
+
+class StateSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: Path = Path(".rag-state")
+
+
+class ConfigFile(BaseModel):
+    """The TOML file shape; `load_config` flattens it into `AppConfig`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    corpus: CorpusSection
+    models: ModelsSection
+    gateway: GatewaySection = GatewaySection()
+    state: StateSection = StateSection()
+    chunking: ChunkingConfig = ChunkingConfig()
+    retrieval: RetrievalConfig = RetrievalConfig()
+    generation: GenerationConfig
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as config_file:
-            data = tomllib.load(config_file)
+            return tomllib.load(config_file)
     except FileNotFoundError as exc:
         raise ConfigurationError(
             f"configuration file not found: {path}; copy rag.toml.example to rag.toml"
         ) from exc
+    except OSError as exc:
+        raise ConfigurationError(
+            f"cannot read configuration file {path}: {exc.strerror or exc}"
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigurationError(
+            f"configuration file {path} is not valid UTF-8"
+        ) from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigurationError(f"invalid TOML in {path}: {exc}") from exc
 
-    corpus = _table(data, "corpus")
-    models = _table(data, "models")
-    gateway = _table(data, "gateway")
-    state = _table(data, "state")
-    chunking = _table(data, "chunking")
-    retrieval = _table(data, "retrieval")
-    generation = _table(data, "generation")
 
-    allowed = {
-        "corpus",
-        "models",
-        "gateway",
-        "state",
-        "chunking",
-        "retrieval",
-        "generation",
-    }
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        raise ConfigurationError(f"unknown top-level setting: {unknown[0]}")
+def load_config(path: Path, environ: dict[str, str] | None = None) -> AppConfig:
+    env = os.environ if environ is None else environ
+    data = _read_toml(path)
+    try:
+        file = ConfigFile.model_validate(data)
+    except ValidationError as exc:
+        first = exc.errors(include_url=False, include_input=False)[0]
+        location = ".".join(str(part) for part in first["loc"])
+        raise ConfigurationError(f"invalid setting {location}: {first['msg']}") from exc
 
     api_key = env.get("ROUTERAI_API_KEY")
     if not api_key:
@@ -145,20 +176,14 @@ def load_config(path: Path, environ: dict[str, str] | None = None) -> AppConfig:
             "ROUTERAI_API_KEY is required; export it in the environment"
         )
 
-    raw = {
-        "corpus_path": corpus.get("path"),
-        "generation_model": models.get("generation"),
-        "embedding_model": models.get("embedding"),
-        "gateway_base_url": gateway.get("base_url", DEFAULT_GATEWAY_URL),
-        "state_path": state.get("path", ".rag-state"),
-        "chunking": chunking,
-        "retrieval": retrieval,
-        "generation": generation,
-        "api_key": api_key,
-    }
-    try:
-        return AppConfig.model_validate(raw)
-    except ValidationError as exc:
-        first = exc.errors(include_url=False, include_input=False)[0]
-        location = ".".join(str(part) for part in first["loc"])
-        raise ConfigurationError(f"invalid setting {location}: {first['msg']}") from exc
+    return AppConfig(
+        corpus_path=file.corpus.path,
+        generation_model=file.models.generation,
+        embedding_model=file.models.embedding,
+        gateway_base_url=file.gateway.base_url,
+        state_path=file.state.path,
+        chunking=file.chunking,
+        retrieval=file.retrieval,
+        generation=file.generation,
+        api_key=api_key,
+    )
