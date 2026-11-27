@@ -18,7 +18,6 @@ class DoctorReport:
     generation_model: str
     embedding_model: str
     vector_dimension: int
-    structured_output_endpoints: tuple[str, ...]
     reasoning_effort: str
     temperature: float
     max_tokens: int
@@ -48,7 +47,6 @@ def run_doctor(config: AppConfig, gateway: ModelGatewayDiagnostics) -> DoctorRep
         generation_model=config.generation_model,
         embedding_model=config.embedding_model,
         vector_dimension=probe.vector_dimension,
-        structured_output_endpoints=probe.structured_output_endpoints,
         reasoning_effort=config.generation.reasoning_effort,
         temperature=config.generation.temperature,
         max_tokens=config.generation.max_tokens,

@@ -65,6 +65,16 @@ class StubGenerator:
         return self.result
 
 
+def make_answerer(retriever: StubRetriever, generator: StubGenerator) -> AnswerQuestion:
+    return AnswerQuestion(
+        retriever,
+        generator,
+        candidate_limit=30,
+        max_chunks_per_page=3,
+        evidence_limit=15,
+    )
+
+
 def test_selects_ranked_unique_evidence_with_page_cap_and_stable_ids() -> None:
     first = retrieved("a", page=1, text="English evidence", score=0.9)
     candidates = (
@@ -136,7 +146,7 @@ def test_normalizes_page_references_without_losing_chunk_provenance() -> None:
         )
     )
 
-    result = AnswerQuestion(StubRetriever(candidates), generator).answer("question")
+    result = make_answerer(StubRetriever(candidates), generator).answer("question")
 
     claim = result.claims[0]
     assert claim.source_ids == ("S3", "S1", "S5", "S2", "S4")
@@ -163,7 +173,7 @@ def test_empty_retrieval_refuses_without_calling_generation() -> None:
     retriever = StubRetriever(())
     generator = StubGenerator(GeneratedAnswer(status=AnswerStatus.ANSWERED, claims=()))
 
-    result = AnswerQuestion(retriever, generator).answer("question")
+    result = make_answerer(retriever, generator).answer("question")
 
     assert result.status is AnswerStatus.INSUFFICIENT_EVIDENCE
     assert result.claims == ()
@@ -217,20 +227,20 @@ def test_empty_retrieval_refuses_without_calling_generation() -> None:
 def test_rejects_unvalidated_generated_answers(
     generated: GeneratedAnswer, message: str
 ) -> None:
-    answerer = AnswerQuestion(
+    subject = make_answerer(
         StubRetriever((retrieved("a", page=1, text="evidence"),)),
         StubGenerator(generated),
     )
 
     with pytest.raises(AnswerValidationError, match=message):
-        answerer.answer("question")
+        subject.answer("question")
 
 
 def test_rejects_empty_question_before_retrieval() -> None:
-    answerer = AnswerQuestion(
+    subject = make_answerer(
         StubRetriever(()),
         StubGenerator(GeneratedAnswer(status=AnswerStatus.ANSWERED, claims=())),
     )
 
     with pytest.raises(AnswerValidationError, match="question cannot be empty"):
-        answerer.answer("   ")
+        subject.answer("   ")

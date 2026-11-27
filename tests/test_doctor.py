@@ -66,7 +66,6 @@ def test_application_diagnostics_depend_on_port(tmp_path: Path) -> None:
     report = run_doctor(settings, FakeGatewayDiagnostics())
 
     assert report.vector_dimension == 7
-    assert report.structured_output_endpoints == ("fake",)
     assert report.reasoning_effort == "low"
     assert report.temperature == 0.2
     assert report.max_tokens == 8192
@@ -80,7 +79,6 @@ def test_successful_mocked_diagnostics(tmp_path: Path) -> None:
         report = run_doctor(settings, gateway)
 
     assert report.vector_dimension == 3
-    assert report.structured_output_endpoints == ("good",)
     assert settings.state_path.is_dir()
 
 

@@ -27,9 +27,9 @@ class AnswerValidationError(ValueError):
 class AnswerQuestion:
     retriever: Retriever
     generator: AnswerGenerator
-    candidate_limit: int = 30
-    max_chunks_per_page: int = 3
-    evidence_limit: int = 15
+    candidate_limit: int
+    max_chunks_per_page: int
+    evidence_limit: int
 
     def answer(self, question: str) -> AnswerResult:
         normalized_question = question.strip()

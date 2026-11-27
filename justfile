@@ -49,12 +49,8 @@ ask question config="rag.toml.example" *args:
     uv run --locked rag ask "{{ question }}" --config "{{ config }}" {{ args }}
 
 # Verify the lockfile and run all offline checks.
-check:
+check: lint typecheck coverage
     uv lock --check
-    uv run --locked ruff check src tests
-    uv run --locked ruff format --check src tests
-    uv run --locked mypy src tests
-    uv run --locked pytest -m "not live" --cov=rag --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=85
     uv run --locked rag --help > /dev/null
 
 # Build the source distribution and wheel.
