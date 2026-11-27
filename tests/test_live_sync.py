@@ -25,8 +25,6 @@ def test_live_routerai_sync_persists_sample_and_skips_second_embedding(
     if not api_key:
         pytest.skip("ROUTERAI_API_KEY is not configured")
 
-    # A fixed one-document corpus keeps the paid calls and the assertions stable
-    # when more PDFs are added to examples/.
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     shutil.copy(SAMPLE, corpus / SAMPLE.name)

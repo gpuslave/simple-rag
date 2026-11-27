@@ -24,8 +24,6 @@ from rag.ports import ChunkIndex, EmbeddingError, SyncOperationError
 
 
 class CountingEmbeddings(Embeddings):
-    """Also a LangChain `Embeddings`, for the payload-compatibility check."""
-
     def __init__(self, *, fail: bool = False) -> None:
         self.document_calls = 0
         self.texts: list[str] = []
@@ -234,6 +232,23 @@ def test_persists_retrievable_chunks_and_skips_unchanged_version(
         assert metadata["source_path"] == str(document.source_path)
         assert metadata["filename"] == document.filename
         assert metadata["chunk_index"] == 0
+    finally:
+        client.close()
+
+
+def test_index_payload_stays_readable_by_langchain_qdrant(tmp_path: Path) -> None:
+    document, pages, chunks = content(tmp_path)
+    embeddings = CountingEmbeddings()
+    SyncCorpus(
+        StaticSource(document),
+        StaticExtractor(pages),
+        StaticChunker(chunks),
+        embeddings,
+        QdrantChunkIndex(tmp_path / "state"),
+    ).synchronize()
+
+    client = QdrantClient(path=str(tmp_path / "state" / "qdrant"))
+    try:
         store = QdrantVectorStore(
             client=client,
             collection_name=COLLECTION_NAME,
@@ -242,11 +257,12 @@ def test_persists_retrievable_chunks_and_skips_unchanged_version(
             metadata_payload_key="metadata",
         )
         results = store.similarity_search("alpha", k=1)
-        assert results[0].page_content == "alpha evidence"
-        assert results[0].metadata["viewer_page"] == 1
-        assert results[0].metadata["content_hash"] == document.content_hash
     finally:
         client.close()
+
+    assert results[0].page_content == "alpha evidence"
+    assert results[0].metadata["viewer_page"] == 1
+    assert results[0].metadata["content_hash"] == document.content_hash
 
 
 def test_embedding_failure_is_reported_without_exposing_details(tmp_path: Path) -> None:

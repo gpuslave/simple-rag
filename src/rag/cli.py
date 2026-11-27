@@ -157,7 +157,6 @@ INSUFFICIENT_EVIDENCE_MESSAGE = (
 
 
 def _citation_name(source_path: Path, filename: str, corpus_path: Path) -> str:
-    # Two PDFs with one name in different folders need their folder to tell apart.
     try:
         return source_path.relative_to(corpus_path.resolve()).as_posix()
     except ValueError:

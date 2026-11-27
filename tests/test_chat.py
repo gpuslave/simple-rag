@@ -45,17 +45,20 @@ def answered(text: str) -> AnswerResult:
     )
 
 
-class ScriptedAnswerer:
-    """Answers `answer-<question>` and fails the questions that start with `bad`."""
+def scripted(question: str) -> AnswerResult:
+    if question.startswith("bad"):
+        raise AnswerGenerationError(f"model failed on {question}")
+    return answered(f"answer-{question}")
 
+
+class ScriptedAnswerer:
     def __init__(self) -> None:
         self.questions: list[str] = []
+        self.respond: Callable[[str], AnswerResult] = scripted
 
     def answer(self, question: str) -> AnswerResult:
         self.questions.append(question)
-        if question.startswith("bad"):
-            raise AnswerGenerationError(f"model failed on {question}")
-        return answered(f"answer-{question}")
+        return self.respond(question)
 
 
 class Session:
@@ -153,7 +156,7 @@ def test_failing_question_prints_an_error_and_the_session_continues(
             raise error
         return answered(f"answer-{question}")
 
-    session.answerer.answer = answer  # type: ignore[method-assign]
+    session.answerer.respond = answer
 
     code, stdout, stderr = session.chat("first\nbad\nsecond\n")
 
@@ -181,7 +184,7 @@ def test_insufficient_evidence_is_rendered_like_ask(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     refusal = AnswerResult(status=AnswerStatus.INSUFFICIENT_EVIDENCE)
-    session.answerer.answer = lambda question: refusal  # type: ignore[method-assign]
+    session.answerer.respond = lambda question: refusal
 
     _, stdout, _ = session.chat("anything\n")
 
@@ -211,7 +214,7 @@ def test_ctrl_c_during_an_answer_exits_zero(session: Session) -> None:
     def interrupted(question: str) -> AnswerResult:
         raise KeyboardInterrupt
 
-    session.answerer.answer = interrupted  # type: ignore[method-assign]
+    session.answerer.respond = interrupted
 
     code, stdout, _ = session.chat("first\nsecond\n")
 

@@ -15,7 +15,6 @@ def cannot_connect_message(exc: Exception) -> str:
 
 
 def openai_failure_reason(exc: Exception) -> str | None:
-    """A safe-to-display cause for the OpenAI client errors worth telling apart."""
     if isinstance(exc, AuthenticationError):
         return REJECTED_KEY_MESSAGE
     if isinstance(exc, RateLimitError):

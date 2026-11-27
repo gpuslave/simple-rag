@@ -47,10 +47,13 @@ class FailingDelegate:
     ids=["auth", "rate-limit", "timeout", "connection"],
 )
 def test_embedding_names_the_gateway_failure_without_leaking_it(
-    failure: Exception, expected: str
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, expected: str
 ) -> None:
+    monkeypatch.setattr(
+        "rag.infrastructure.embeddings.OpenAIEmbeddings",
+        lambda **_: FailingDelegate(failure),
+    )
     subject = embeddings()
-    subject._delegate = FailingDelegate(failure)  # type: ignore[assignment]
 
     with pytest.raises(EmbeddingError, match=expected) as documents:
         subject.embed_documents(["text"])
@@ -60,9 +63,14 @@ def test_embedding_names_the_gateway_failure_without_leaking_it(
     assert "sk-leaked" not in str(documents.value) + str(query.value)
 
 
-def test_unrecognised_embedding_failure_keeps_the_generic_text() -> None:
+def test_unrecognised_embedding_failure_keeps_the_generic_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "rag.infrastructure.embeddings.OpenAIEmbeddings",
+        lambda **_: FailingDelegate(ValueError("sk-leaked")),
+    )
     subject = embeddings()
-    subject._delegate = FailingDelegate(ValueError("sk-leaked"))  # type: ignore[assignment]
 
     with pytest.raises(EmbeddingError) as error:
         subject.embed_query("text")

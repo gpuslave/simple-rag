@@ -11,7 +11,6 @@ pytestmark = pytest.mark.skipif(shutil.which("just") is None, reason="just not f
 
 
 def recipe_arguments(tmp_path: Path, *just_args: str) -> list[str]:
-    """Run a recipe with a stand-in `uv` and return the arguments it received."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv = bin_dir / "uv"

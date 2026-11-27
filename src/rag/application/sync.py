@@ -128,10 +128,9 @@ class SyncCorpus:
         *,
         dry_run: bool,
     ) -> _DocumentResult:
-        # Chunk ids derive from the content hash, the page and the chunk text, so
-        # comparing id sets catches content changes, [chunking] changes and the
-        # leftovers of an interrupted run alike.
-        existing = {chunk_id for version in versions for chunk_id in version.chunk_ids}
+        indexed_ids = {
+            chunk_id for version in versions for chunk_id in version.chunk_ids
+        }
         action = SyncAction.UPDATE if versions else SyncAction.ADD
         previous_hash = self._previous_hash(versions, document.content_hash)
         skipped_pages: tuple[SkippedPage, ...] = ()
@@ -145,15 +144,13 @@ class SyncCorpus:
             )
             chunks = tuple(self._chunker.split(document, usable_pages))
             if not chunks:
-                # A scan without a text layer stays textless on every retry, so it
-                # is a warning: its old chunks go and removals elsewhere proceed.
                 warnings.append(
                     f"no indexable text found in {document.filename}; "
                     "the document is not indexed"
                 )
 
-            current = {chunk.id for chunk in chunks}
-            if current == existing:
+            current_ids = {chunk.id for chunk in chunks}
+            if current_ids == indexed_ids:
                 return _DocumentResult(
                     change=self._change(
                         document, SyncAction.SKIP, SyncOutcome.SKIPPED, previous_hash
@@ -170,7 +167,7 @@ class SyncCorpus:
                     warnings=tuple(warnings),
                 )
 
-            new_chunks = tuple(chunk for chunk in chunks if chunk.id not in existing)
+            new_chunks = tuple(chunk for chunk in chunks if chunk.id not in indexed_ids)
             if new_chunks:
                 vectors = self._embed(new_chunks)
                 try:
@@ -178,7 +175,7 @@ class SyncCorpus:
                 except SyncOperationError:
                     warnings.extend(self._discard(document, new_chunks))
                     raise
-            self._index.delete_chunks(existing - current)
+            self._index.delete_chunks(indexed_ids - current_ids)
         except SyncOperationError as exc:
             return _DocumentResult(
                 change=self._change(

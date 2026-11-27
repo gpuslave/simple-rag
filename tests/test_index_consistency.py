@@ -1,9 +1,3 @@
-"""End-to-end `rag sync`, `rag ask` and `rag chat` behaviour against a real local index.
-
-Only the RouterAI clients are replaced; PDFs, discovery, extraction, chunking,
-Qdrant and the CLI are real.
-"""
-
 from __future__ import annotations
 
 import json
@@ -132,7 +126,6 @@ def indexed_texts(state: Path) -> list[str]:
 
 @contextmanager
 def held_index(state: Path) -> Iterator[None]:
-    """Keep the embedded index open in another process, like a running `rag`."""
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLD_INDEX, str(state / "qdrant")],
         stdin=subprocess.PIPE,
@@ -200,7 +193,6 @@ def test_ask_without_a_collection_spends_no_embedding_call(
 def fresh_index_texts(
     tmp_path: Path, corpus: Path, *, size: int = 800, overlap: int = 100
 ) -> list[str]:
-    """What a first sync of the corpus into an empty index stores."""
     state = tmp_path / f"fresh-{size}"
     config = write_config(tmp_path, corpus, state=state, size=size, overlap=overlap)
     assert sync(config).exit_code == 0
@@ -397,8 +389,6 @@ def test_pdf_that_loses_its_text_has_its_old_chunks_removed(
 
 
 class TopicEmbeddings:
-    """Places text about alpha and beta on separate axes; a question on its own."""
-
     @staticmethod
     def vector(text: str) -> list[float]:
         return [1.0, 0.0] if "alpha" in text else [0.0, 1.0]
@@ -411,8 +401,6 @@ class TopicEmbeddings:
 
 
 class CitingChatModel:
-    """A structured generator that cites the best-ranked evidence item, S1."""
-
     requests: ClassVar[list[dict[str, Any]]] = []
 
     def __init__(self, **_: Any) -> None:

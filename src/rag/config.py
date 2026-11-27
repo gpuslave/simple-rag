@@ -126,9 +126,7 @@ class StateSection(BaseModel):
     path: Path = Path(".rag-state")
 
 
-class ConfigFile(BaseModel):
-    """The TOML file shape; `load_config` flattens it into `AppConfig`."""
-
+class _ConfigFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     corpus: CorpusSection
@@ -164,7 +162,7 @@ def load_config(path: Path, environ: dict[str, str] | None = None) -> AppConfig:
     env = os.environ if environ is None else environ
     data = _read_toml(path)
     try:
-        file = ConfigFile.model_validate(data)
+        file = _ConfigFile.model_validate(data)
     except ValidationError as exc:
         first = exc.errors(include_url=False, include_input=False)[0]
         location = ".".join(str(part) for part in first["loc"])

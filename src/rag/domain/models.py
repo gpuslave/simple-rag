@@ -44,8 +44,6 @@ class RetrievedChunk(DomainModel):
 
 
 class Evidence(DomainModel):
-    """A retrieved chunk selected for one answer, citable by its source ID."""
-
     source_id: str
     chunk: Chunk
     score: float

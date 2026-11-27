@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from rag.application.ask import AnswerValidationError
@@ -277,7 +278,7 @@ def test_ask_never_prints_invalid_answer(monkeypatch: object, tmp_path: Path) ->
 
 
 def test_ask_citations_tell_same_named_documents_apart(
-    monkeypatch: object, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     corpus = tmp_path.resolve()
     config = config_file(tmp_path, corpus=str(corpus))
@@ -310,9 +311,7 @@ def test_ask_citations_tell_same_named_documents_apart(
             ),
         ),
     )
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "rag.cli._build_answerer", lambda _: StubAnswerer(answer)
-    )
+    monkeypatch.setattr("rag.cli._build_answerer", lambda _: StubAnswerer(answer))
 
     result = runner.invoke(
         app,
