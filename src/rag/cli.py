@@ -155,7 +155,15 @@ INSUFFICIENT_EVIDENCE_MESSAGE = (
 )
 
 
-def _render_answer(result: AnswerResult) -> None:
+def _citation_name(source_path: Path, filename: str, corpus_path: Path) -> str:
+    # Two PDFs with one name in different folders need their folder to tell apart.
+    try:
+        return source_path.relative_to(corpus_path.resolve()).as_posix()
+    except ValueError:
+        return filename
+
+
+def _render_answer(result: AnswerResult, corpus_path: Path) -> None:
     if result.status is AnswerStatus.INSUFFICIENT_EVIDENCE:
         typer.echo(INSUFFICIENT_EVIDENCE_MESSAGE)
         return
@@ -168,9 +176,10 @@ def _render_answer(result: AnswerResult) -> None:
                 if reference.page_label is not None
                 else ""
             )
-            rendered.append(
-                f"[{reference.filename}, PDF p. {reference.viewer_page}{label}]"
+            name = _citation_name(
+                reference.source_path, reference.filename, corpus_path
             )
+            rendered.append(f"[{name}, PDF p. {reference.viewer_page}{label}]")
         typer.echo(f"{claim.text} {' '.join(rendered)}")
 
 
@@ -211,7 +220,7 @@ def ask_command(
     if json_output:
         typer.echo(_answer_json(result, config))
     else:
-        _render_answer(result)
+        _render_answer(result, config.corpus_path)
 
 
 def main() -> None:

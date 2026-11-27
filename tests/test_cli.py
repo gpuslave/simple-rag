@@ -41,10 +41,10 @@ def test_cli_never_echoes_api_key(tmp_path: Path) -> None:
     assert "highly-secret-value" not in result.output
 
 
-def config_file(tmp_path: Path) -> Path:
+def config_file(tmp_path: Path, corpus: str = ".") -> Path:
     config = tmp_path / "rag.toml"
     config.write_text(
-        '[corpus]\npath = "."\n[models]\ngeneration = "a/b"\nembedding = "c/d"\n'
+        f'[corpus]\npath = "{corpus}"\n[models]\ngeneration = "a/b"\nembedding = "c/d"\n'
         '[generation]\nreasoning_effort = "low"\ntemperature = 0.2\n'
         "max_tokens = 8192\n",
         encoding="utf-8",
@@ -274,3 +274,52 @@ def test_ask_never_prints_invalid_answer(monkeypatch: object, tmp_path: Path) ->
     assert result.exit_code == 1
     assert result.stdout == ""
     assert "unknown evidence source" in result.stderr
+
+
+def test_ask_citations_tell_same_named_documents_apart(
+    monkeypatch: object, tmp_path: Path
+) -> None:
+    corpus = tmp_path.resolve()
+    config = config_file(tmp_path, corpus=str(corpus))
+    answer = AnswerResult(
+        status=AnswerStatus.ANSWERED,
+        claims=(
+            ValidatedClaim(
+                text="Факт.",
+                source_ids=("S1", "S2", "S3"),
+                page_references=(
+                    PageReference(
+                        source_path=corpus / "a" / "notes.pdf",
+                        filename="notes.pdf",
+                        viewer_page=1,
+                        source_ids=("S1",),
+                    ),
+                    PageReference(
+                        source_path=corpus / "b" / "notes.pdf",
+                        filename="notes.pdf",
+                        viewer_page=1,
+                        source_ids=("S2",),
+                    ),
+                    PageReference(
+                        source_path=Path("/elsewhere/linked.pdf"),
+                        filename="linked.pdf",
+                        viewer_page=3,
+                        source_ids=("S3",),
+                    ),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "rag.cli._build_answerer", lambda _: StubAnswerer(answer)
+    )
+
+    result = runner.invoke(
+        app,
+        ["ask", "What?", "--config", str(config)],
+        env={"ROUTERAI_API_KEY": "secret"},
+    )
+
+    assert result.stdout == (
+        "Факт. [a/notes.pdf, PDF p. 1] [b/notes.pdf, PDF p. 1] [linked.pdf, PDF p. 3]\n"
+    )
