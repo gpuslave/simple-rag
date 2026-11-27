@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -192,6 +193,16 @@ def _answer_json(result: AnswerResult, config: AppConfig) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+_ANSWER_ERRORS = (RetrievalError, AnswerGenerationError, AnswerValidationError)
+
+
+def _emit_answer(result: AnswerResult, config: AppConfig, json_output: bool) -> None:
+    if json_output:
+        typer.echo(_answer_json(result, config))
+    else:
+        _render_answer(result, config.corpus_path)
+
+
 @app.command("ask")
 def ask_command(
     question: Annotated[str, typer.Argument(help="Independent question to answer.")],
@@ -208,19 +219,60 @@ def ask_command(
     try:
         config = load_config(config_path)
         result = _build_answerer(config).answer(question)
-    except (
-        ConfigurationError,
-        RetrievalError,
-        AnswerGenerationError,
-        AnswerValidationError,
-    ) as exc:
+    except (ConfigurationError, *_ANSWER_ERRORS) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from None
 
-    if json_output:
-        typer.echo(_answer_json(result, config))
-    else:
-        _render_answer(result, config.corpus_path)
+    _emit_answer(result, config, json_output)
+
+
+@app.command("chat")
+def chat_command(
+    config_path: Annotated[
+        Path,
+        typer.Option("--config", help="Path to the TOML configuration file."),
+    ] = Path("rag.toml"),
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit one validated answer as JSON per line."),
+    ] = False,
+) -> None:
+    """Answer questions one after another; each is independent, as with `ask`.
+
+    Reads one question per line. End with /exit, Ctrl-D or Ctrl-C. The
+    configuration is read once, so restart after changing it.
+    """
+    try:
+        config = load_config(config_path)
+        answerer = _build_answerer(config)
+    except ConfigurationError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    interactive = sys.stdin.isatty()
+    try:
+        while True:
+            if interactive:
+                typer.echo("> ", nl=False, err=True)
+            try:
+                question = input().strip()
+            except EOFError:
+                if interactive:
+                    typer.echo(err=True)
+                break
+            if question == "/exit":
+                break
+            if not question:
+                continue
+            try:
+                result = answerer.answer(question)
+            except _ANSWER_ERRORS as exc:
+                typer.echo(f"error: {exc}", err=True)
+                continue
+            _emit_answer(result, config, json_output)
+    except KeyboardInterrupt:
+        if interactive:
+            typer.echo(err=True)
 
 
 def main() -> None:

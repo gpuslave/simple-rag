@@ -1,4 +1,4 @@
-"""End-to-end `rag sync` and `rag ask` behaviour against a real local index.
+"""End-to-end `rag sync`, `rag ask` and `rag chat` behaviour against a real local index.
 
 Only the RouterAI clients are replaced; PDFs, discovery, extraction, chunking,
 Qdrant and the CLI are real.
@@ -6,13 +6,14 @@ Qdrant and the CLI are real.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pymupdf
 import pytest
@@ -20,6 +21,7 @@ from qdrant_client import QdrantClient
 from typer.testing import CliRunner, Result
 
 from rag.cli import app
+from rag.domain import AnswerStatus, Claim, GeneratedAnswer
 
 ENV = {"ROUTERAI_API_KEY": "secret"}
 BUSY = "error: the local index is in use by another rag process\n"
@@ -392,3 +394,81 @@ def test_pdf_that_loses_its_text_has_its_old_chunks_removed(
     assert f"completed: update: {pdf}" in result.stdout
     assert "warning: no indexable text found in doc.pdf" in result.stderr
     assert indexed_texts(tmp_path / "state") == []
+
+
+class TopicEmbeddings:
+    """Places text about alpha and beta on separate axes; a question on its own."""
+
+    @staticmethod
+    def vector(text: str) -> list[float]:
+        return [1.0, 0.0] if "alpha" in text else [0.0, 1.0]
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self.vector(text) for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.vector(text)
+
+
+class CitingChatModel:
+    """A structured generator that cites the best-ranked evidence item, S1."""
+
+    requests: ClassVar[list[dict[str, Any]]] = []
+
+    def __init__(self, **_: Any) -> None:
+        pass
+
+    def with_structured_output(self, *_: Any, **__: Any) -> CitingChatModel:
+        return self
+
+    def invoke(self, messages: Any) -> GeneratedAnswer:
+        request = json.loads(messages[1][1])
+        self.requests.append(request)
+        best = request["evidence"][0]
+        return GeneratedAnswer(
+            status=AnswerStatus.ANSWERED,
+            claims=(Claim(text=f"Ответ по {best['filename']}.", source_ids=("S1",)),),
+        )
+
+
+def test_chat_answers_are_independent_over_a_real_index(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    CitingChatModel.requests = []
+    monkeypatch.setattr(
+        "rag.infrastructure.embeddings.OpenAIEmbeddings", lambda **_: TopicEmbeddings()
+    )
+    monkeypatch.setattr("rag.infrastructure.generation.ChatOpenAI", CitingChatModel)
+    make_pdf(corpus / "alpha.pdf", ["alpha facts"])
+    make_pdf(corpus / "beta.pdf", ["beta facts"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+
+    result = runner.invoke(
+        app,
+        ["chat", "--config", str(config), "--json"],
+        input="Tell me about alpha\nTell me about beta\n",
+        env=ENV,
+    )
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    first, second = (json.loads(line) for line in result.stdout.splitlines())
+    assert [c["filename"] for c in first["citations"]] == ["alpha.pdf"]
+    assert [c["filename"] for c in second["citations"]] == ["beta.pdf"]
+    assert [c["source_id"] for c in first["citations"] + second["citations"]] == [
+        "S1",
+        "S1",
+    ]
+    request_one, request_two = CitingChatModel.requests
+    assert request_two["question"] == "Tell me about beta"
+    assert [item["source_id"] for item in request_two["evidence"]] == ["S1", "S2"]
+    assert [item["filename"] for item in request_two["evidence"]] == [
+        "beta.pdf",
+        "alpha.pdf",
+    ]
+    assert "Tell me about alpha" not in json.dumps(request_two)
+    assert [item["filename"] for item in request_one["evidence"]] == [
+        "alpha.pdf",
+        "beta.pdf",
+    ]

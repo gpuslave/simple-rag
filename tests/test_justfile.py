@@ -44,3 +44,20 @@ def test_ask_passes_the_question_to_rag_verbatim(tmp_path: Path) -> None:
         "config with space.toml",
     ]
     assert not marker.exists()
+
+
+def test_chat_passes_the_config_to_rag_verbatim(tmp_path: Path) -> None:
+    marker = tmp_path / "executed"
+
+    arguments = recipe_arguments(tmp_path, "chat", f"$(touch {marker}).toml", "--json")
+
+    assert arguments == [
+        "run",
+        "--locked",
+        "rag",
+        "chat",
+        "--config",
+        f"$(touch {marker}).toml",
+        "--json",
+    ]
+    assert not marker.exists()

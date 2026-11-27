@@ -84,6 +84,14 @@ just ask "Чем знания отличаются от данных?" rag.toml 
 just sync rag.toml --json
 ```
 
+Ask several questions without restarting the program:
+
+```bash
+just chat rag.toml
+```
+
+`chat` prints a `> ` prompt on stderr when it runs in a terminal and reads one question per line. Every question is answered exactly like `rag ask`, with no memory of the earlier ones: source IDs restart at `S1` and a follow-up such as "and what about the second one?" has no context. A blank line is skipped, and a failing question prints `error: ...` and the session continues. End it with `/exit`, Ctrl-D, or Ctrl-C; all three exit with code 0. With `--json` each answer is one JSON object per line. The configuration is read once at start, so restart `chat` after changing `rag.toml`; run `sync` in another terminal as needed, because the next question sees the updated index.
+
 Each question is independent. Run `sync` again after adding, changing, or removing PDFs. The configured corpus is authoritative, so a successful synchronization also removes indexed documents that no longer exist in the corpus directory. Use `--dry-run` before applying uncertain changes.
 
 A missing or unreadable corpus directory is an error, never an empty corpus. If the corpus holds no PDFs while the index still holds documents, `sync` refuses to run; pass `--allow-empty-corpus` to remove them all. A PDF without a text layer, such as a scan, produces a warning and stays out of the index; if an earlier version of it was indexed, its chunks are removed.
@@ -164,6 +172,8 @@ Run `just` to list all available commands.
 | `just sync rag.toml --allow-empty-corpus` | Empty the index when the corpus has no PDFs. |
 | `just ask "Question" rag.toml` | Answer a question with page references. |
 | `just ask "Question" rag.toml --json` | Return the validated answer as JSON. |
+| `just chat rag.toml` | Answer independent questions in a loop until `/exit`. |
+| `just chat rag.toml --json` | Same, with one JSON answer per line. |
 
 ### Development
 

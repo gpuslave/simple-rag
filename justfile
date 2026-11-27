@@ -48,6 +48,10 @@ sync config="rag.toml.example" *args:
 ask question config="rag.toml.example" *args:
     uv run --locked rag ask {{ quote(question) }} --config {{ quote(config) }} {{ args }}
 
+# Answer independent questions one after another until /exit or Ctrl-D.
+chat config="rag.toml.example" *args:
+    uv run --locked rag chat --config {{ quote(config) }} {{ args }}
+
 # Verify the lockfile and run all offline checks.
 check: lint typecheck coverage
     uv lock --check
