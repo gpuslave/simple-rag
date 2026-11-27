@@ -15,6 +15,7 @@ dependencies = [
   "langchain-core>=1.2,<2",
   "langchain-openai>=1.1,<2",
   "langchain-text-splitters>=1.0,<2",
+  "openai>=3.16,<4",
   "pydantic>=2.11,<3",
   "pymupdf>=1.26,<2",
   "qdrant-client>=1.15,<2",
@@ -27,6 +28,7 @@ rag = "rag.cli:main"
 
 [dependency-groups]
 dev = [
+  "httpx2>=2.13,<3",
   "langchain-qdrant>=1.1,<2",
   "mypy>=2.3,<3",
   "pytest>=8.4,<9",
