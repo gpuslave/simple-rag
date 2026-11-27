@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 import pymupdf
 import pytest
+from openai.types import CreateEmbeddingResponse, Embedding
 from qdrant_client import QdrantClient
 from typer.testing import CliRunner, Result
 
@@ -31,21 +32,26 @@ HOLD_INDEX = (
 runner = CliRunner()
 
 
-class FakeOpenAIEmbeddings:
+class FakeEmbeddingClient:
     def __init__(self) -> None:
-        self.batches: list[list[str]] = []
-        self.queries: list[str] = []
+        self.requests: list[list[str]] = []
         self.fail = False
+        self.embeddings = self
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    @staticmethod
+    def vector(text: str) -> list[float]:
+        return [float(len(text)), float(text.count("alpha")), 1.0]
+
+    def create(self, *, input: Sequence[str], **_: Any) -> CreateEmbeddingResponse:
         if self.fail:
             raise RuntimeError("upstream detail that must not be shown")
-        self.batches.append(list(texts))
-        return [[float(len(text)), float(text.count("alpha")), 1.0] for text in texts]
-
-    def embed_query(self, text: str) -> list[float]:
-        self.queries.append(text)
-        return [1.0, 1.0, 1.0]
+        self.requests.append(list(input))
+        return CreateEmbeddingResponse.model_construct(
+            data=[
+                Embedding(embedding=self.vector(text), index=index, object="embedding")
+                for index, text in enumerate(input)
+            ]
+        )
 
 
 class UnusedChatModel:
@@ -60,11 +66,9 @@ class UnusedChatModel:
 
 
 @pytest.fixture
-def embeddings(monkeypatch: pytest.MonkeyPatch) -> FakeOpenAIEmbeddings:
-    fake = FakeOpenAIEmbeddings()
-    monkeypatch.setattr(
-        "rag.infrastructure.embeddings.OpenAIEmbeddings", lambda **_: fake
-    )
+def embeddings(monkeypatch: pytest.MonkeyPatch) -> FakeEmbeddingClient:
+    fake = FakeEmbeddingClient()
+    monkeypatch.setattr("openai.OpenAI", lambda **_: fake)
     monkeypatch.setattr("rag.infrastructure.generation.ChatOpenAI", UnusedChatModel)
     return fake
 
@@ -148,7 +152,7 @@ def corpus(tmp_path: Path) -> Path:
 
 
 def test_busy_index_gives_a_clean_sync_error(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", ["alpha evidence"])
     config = write_config(tmp_path, corpus)
@@ -163,22 +167,23 @@ def test_busy_index_gives_a_clean_sync_error(
 
 
 def test_busy_index_gives_a_clean_ask_error_before_any_embedding(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", ["alpha evidence"])
     config = write_config(tmp_path, corpus)
     assert sync(config).exit_code == 0
+    embeddings.requests.clear()
 
     with held_index(tmp_path / "state"):
         result = ask(config, "What is alpha?")
 
     assert result.exit_code == 1
     assert result.stderr == BUSY
-    assert embeddings.queries == []
+    assert embeddings.requests == []
 
 
 def test_ask_without_a_collection_spends_no_embedding_call(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     (tmp_path / "state" / "qdrant").mkdir(parents=True)
     config = write_config(tmp_path, corpus)
@@ -187,7 +192,7 @@ def test_ask_without_a_collection_spends_no_embedding_call(
 
     assert result.exit_code == 1
     assert result.stderr == "error: local index is missing; run rag sync first\n"
-    assert embeddings.queries == []
+    assert embeddings.requests == []
 
 
 def fresh_index_texts(
@@ -200,7 +205,7 @@ def fresh_index_texts(
 
 
 def test_interrupted_replacement_converges_on_the_next_sync(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     pdf = corpus / "doc.pdf"
     make_pdf(pdf, ["old statement about alpha"])
@@ -215,17 +220,17 @@ def test_interrupted_replacement_converges_on_the_next_sync(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(QdrantClient, "delete", fail_delete)
         assert sync(config).exit_code == 1
-    batches_after_interruption = len(embeddings.batches)
+    batches_after_interruption = len(embeddings.requests)
 
     assert sync(config).exit_code == 0
     assert sync(config).exit_code == 0
 
     assert indexed_texts(tmp_path / "state") == ["new statement about beta"]
-    assert len(embeddings.batches) == batches_after_interruption
+    assert len(embeddings.requests) == batches_after_interruption
 
 
 def test_chunking_change_replaces_the_previous_chunking(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", [words(400)])
     assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
@@ -241,21 +246,21 @@ def test_chunking_change_replaces_the_previous_chunking(
 
 
 def test_chunking_change_embeds_only_new_chunks(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", ["short alpha note", words(400)])
     assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
-    embeddings.batches.clear()
+    embeddings.requests.clear()
 
     assert sync(write_config(tmp_path, corpus, size=400, overlap=50)).exit_code == 0
 
-    embedded = [text for batch in embeddings.batches for text in batch]
+    embedded = [text for batch in embeddings.requests for text in batch]
     assert embedded
     assert "short alpha note" not in embedded
 
 
 def test_failed_reembedding_keeps_the_usable_version(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", [words(400)])
     assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
@@ -271,7 +276,7 @@ def test_failed_reembedding_keeps_the_usable_version(
 
 
 def test_missing_corpus_directory_fails_without_touching_the_index(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "doc.pdf", ["alpha evidence"])
     assert sync(write_config(tmp_path, corpus)).exit_code == 0
@@ -293,7 +298,7 @@ unreadable = pytest.mark.skipif(
 
 @unreadable
 def test_unreadable_subdirectory_fails_and_names_it(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     hidden = corpus / "sub"
     hidden.mkdir()
@@ -315,7 +320,7 @@ def test_unreadable_subdirectory_fails_and_names_it(
 
 @unreadable
 def test_unreadable_pdf_fails_and_names_it(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     locked = corpus / "locked.pdf"
     make_pdf(locked, ["alpha evidence"])
@@ -330,7 +335,7 @@ def test_unreadable_pdf_fails_and_names_it(
 
 
 def test_empty_corpus_keeps_the_index_unless_explicitly_allowed(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "a.pdf", ["alpha first"])
     make_pdf(corpus / "b.pdf", ["alpha second"])
@@ -352,7 +357,7 @@ def test_empty_corpus_keeps_the_index_unless_explicitly_allowed(
 
 
 def test_textless_pdf_is_skipped_and_does_not_defer_removals(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     make_pdf(corpus / "gone.pdf", ["alpha evidence"])
     config = write_config(tmp_path, corpus)
@@ -372,7 +377,7 @@ def test_textless_pdf_is_skipped_and_does_not_defer_removals(
 
 
 def test_pdf_that_loses_its_text_has_its_old_chunks_removed(
-    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+    tmp_path: Path, corpus: Path, embeddings: FakeEmbeddingClient
 ) -> None:
     pdf = corpus / "doc.pdf"
     make_pdf(pdf, ["alpha evidence"])
@@ -388,16 +393,10 @@ def test_pdf_that_loses_its_text_has_its_old_chunks_removed(
     assert indexed_texts(tmp_path / "state") == []
 
 
-class TopicEmbeddings:
+class TopicEmbeddings(FakeEmbeddingClient):
     @staticmethod
     def vector(text: str) -> list[float]:
         return [1.0, 0.0] if "alpha" in text else [0.0, 1.0]
-
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self.vector(text) for text in texts]
-
-    def embed_query(self, text: str) -> list[float]:
-        return self.vector(text)
 
 
 class CitingChatModel:
@@ -423,9 +422,7 @@ def test_chat_answers_are_independent_over_a_real_index(
     tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     CitingChatModel.requests = []
-    monkeypatch.setattr(
-        "rag.infrastructure.embeddings.OpenAIEmbeddings", lambda **_: TopicEmbeddings()
-    )
+    monkeypatch.setattr("openai.OpenAI", lambda **_: TopicEmbeddings())
     monkeypatch.setattr("rag.infrastructure.generation.ChatOpenAI", CitingChatModel)
     make_pdf(corpus / "alpha.pdf", ["alpha facts"])
     make_pdf(corpus / "beta.pdf", ["beta facts"])
