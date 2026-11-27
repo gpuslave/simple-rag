@@ -8,7 +8,7 @@ import pytest
 from rag.domain import Chunk
 from rag.infrastructure.qdrant import QdrantChunkIndex
 from rag.infrastructure.retrieval import QdrantDenseRetriever
-from rag.ports import RetrievalError
+from rag.ports import EmbeddingError, RetrievalError
 
 
 class RetrievalEmbeddings:
@@ -61,4 +61,20 @@ def test_dense_retrieval_requires_an_index(tmp_path: Path) -> None:
     with pytest.raises(RetrievalError, match="run rag sync"):
         QdrantDenseRetriever(tmp_path, RetrievalEmbeddings()).retrieve(
             "question", limit=30
+        )
+
+
+def test_embedding_failure_reaches_the_user_with_its_reason(tmp_path: Path) -> None:
+    class RejectingEmbeddings(RetrievalEmbeddings):
+        def embed_query(self, text: str) -> list[float]:
+            raise EmbeddingError(
+                "RouterAI query embedding failed: RouterAI rejected ROUTERAI_API_KEY"
+            )
+
+    chunks = (chunk("00000000-0000-0000-0000-000000000001", "best", 1),)
+    QdrantChunkIndex(tmp_path).index(chunks, [[1.0, 0.0]])
+
+    with pytest.raises(RetrievalError, match="rejected ROUTERAI_API_KEY"):
+        QdrantDenseRetriever(tmp_path, RejectingEmbeddings()).retrieve(
+            "question", limit=3
         )

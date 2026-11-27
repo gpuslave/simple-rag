@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from rag.config import AppConfig
 from rag.domain import Evidence, GeneratedAnswer
+from rag.infrastructure.gateway_errors import openai_failure_reason
 from rag.ports import AnswerGenerationError
 
 SYSTEM_PROMPT = """You answer questions using only the supplied evidence.
@@ -60,6 +61,11 @@ class RouterAIAnswerGenerator:
                 ]
             )
         except Exception as exc:
+            reason = openai_failure_reason(exc)
+            if reason is not None:
+                raise AnswerGenerationError(
+                    f"generation model request failed: {reason}"
+                ) from exc
             raise AnswerGenerationError(
                 "generation model did not return a valid structured answer"
             ) from exc

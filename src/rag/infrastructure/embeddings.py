@@ -6,6 +6,7 @@ from langchain_openai import OpenAIEmbeddings
 from pydantic import SecretStr
 
 from rag.config import AppConfig
+from rag.infrastructure.gateway_errors import openai_failure_reason
 from rag.ports import EmbeddingError
 
 
@@ -25,10 +26,16 @@ class RouterAIEmbeddings:
         try:
             return self._delegate.embed_documents(list(texts))
         except Exception as exc:
-            raise EmbeddingError("RouterAI document embedding failed") from exc
+            raise EmbeddingError(_message("document", exc)) from exc
 
     def embed_query(self, text: str) -> list[float]:
         try:
             return self._delegate.embed_query(text)
         except Exception as exc:
-            raise EmbeddingError("RouterAI query embedding failed") from exc
+            raise EmbeddingError(_message("query", exc)) from exc
+
+
+def _message(kind: str, exc: Exception) -> str:
+    reason = openai_failure_reason(exc)
+    suffix = f": {reason}" if reason is not None else ""
+    return f"RouterAI {kind} embedding failed{suffix}"

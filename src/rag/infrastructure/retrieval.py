@@ -48,7 +48,7 @@ class QdrantDenseRetriever:
         try:
             vector = list(self._embeddings.embed_query(query))
         except EmbeddingError as exc:
-            raise RetrievalError("unable to embed the question") from exc
+            raise RetrievalError(f"unable to embed the question: {exc}") from exc
         if not vector:
             raise RetrievalError("question embedding was empty")
         return vector

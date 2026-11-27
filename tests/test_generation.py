@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from gateway_failures import openai_errors
 
 from rag.config import AppConfig, GenerationConfig, ProviderRouting
 from rag.domain import AnswerStatus, Chunk, Claim, Evidence, GeneratedAnswer
@@ -162,3 +163,28 @@ def test_generation_body_without_provider_routing(
         "reasoning": {"effort": "low"},
         "max_tokens": 8192,
     }
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    openai_errors(),
+    ids=["auth", "rate-limit", "timeout", "connection"],
+)
+def test_generation_names_the_gateway_failure_without_leaking_it(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, expected: str
+) -> None:
+    runnable = FakeRunnable(failure)
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def with_structured_output(self, schema: Any, **kwargs: Any) -> FakeRunnable:
+            return runnable
+
+    monkeypatch.setattr("rag.infrastructure.generation.ChatOpenAI", FakeChatOpenAI)
+
+    with pytest.raises(AnswerGenerationError, match=expected) as error:
+        RouterAIAnswerGenerator(config()).generate("What?", (evidence(),))
+
+    assert "sk-leaked" not in str(error.value)

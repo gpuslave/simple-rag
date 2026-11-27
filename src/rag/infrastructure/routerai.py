@@ -7,6 +7,10 @@ from urllib.parse import quote
 import httpx
 
 from rag.config import AppConfig, ProviderRouting
+from rag.infrastructure.gateway_errors import (
+    REJECTED_KEY_MESSAGE,
+    cannot_connect_message,
+)
 from rag.ports import GatewayProbe
 
 REQUIRED_GENERATION_PARAMETERS = frozenset(
@@ -92,7 +96,7 @@ class RouterAIDiagnostics:
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status in (401, 403):
-                message = "RouterAI rejected ROUTERAI_API_KEY"
+                message = REJECTED_KEY_MESSAGE
             elif status == 404:
                 message = "configured RouterAI model or endpoint was not found"
             elif status == 429:
@@ -101,9 +105,7 @@ class RouterAIDiagnostics:
                 message = f"RouterAI diagnostics failed with HTTP {status}"
             raise GatewayDiagnosticError(message) from exc
         except httpx.RequestError as exc:
-            raise GatewayDiagnosticError(
-                f"cannot connect to Model Gateway: {exc.__class__.__name__}"
-            ) from exc
+            raise GatewayDiagnosticError(cannot_connect_message(exc)) from exc
 
     @staticmethod
     def _json(response: httpx.Response, label: str) -> dict[str, Any]:
