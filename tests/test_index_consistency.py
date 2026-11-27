@@ -355,3 +355,40 @@ def test_empty_corpus_keeps_the_index_unless_explicitly_allowed(
     )
     assert allowed.exit_code == 0
     assert indexed_texts(tmp_path / "state") == []
+
+
+def test_textless_pdf_is_skipped_and_does_not_defer_removals(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "gone.pdf", ["alpha evidence"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+    (corpus / "gone.pdf").unlink()
+    make_pdf(corpus / "scan.pdf", ["", ""])
+
+    first = sync(config)
+    second = sync(config)
+
+    assert first.exit_code == 0
+    assert f"completed: remove: {corpus / 'gone.pdf'}" in first.stdout
+    assert indexed_texts(tmp_path / "state") == []
+    assert second.exit_code == 0
+    assert f"skipped: skip: {corpus / 'scan.pdf'}" in second.stdout
+    assert "warning: no indexable text found in scan.pdf" in second.stderr
+
+
+def test_pdf_that_loses_its_text_has_its_old_chunks_removed(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    pdf = corpus / "doc.pdf"
+    make_pdf(pdf, ["alpha evidence"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+    make_pdf(pdf, [""])
+
+    result = sync(config)
+
+    assert result.exit_code == 0
+    assert f"completed: update: {pdf}" in result.stdout
+    assert "warning: no indexable text found in doc.pdf" in result.stderr
+    assert indexed_texts(tmp_path / "state") == []

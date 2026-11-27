@@ -86,7 +86,7 @@ just sync rag.toml --json
 
 Each question is independent. Run `sync` again after adding, changing, or removing PDFs. The configured corpus is authoritative, so a successful synchronization also removes indexed documents that no longer exist in the corpus directory. Use `--dry-run` before applying uncertain changes.
 
-A missing or unreadable corpus directory is an error, never an empty corpus. If the corpus holds no PDFs while the index still holds documents, `sync` refuses to run; pass `--allow-empty-corpus` to remove them all.
+A missing or unreadable corpus directory is an error, never an empty corpus. If the corpus holds no PDFs while the index still holds documents, `sync` refuses to run; pass `--allow-empty-corpus` to remove them all. A PDF without a text layer, such as a scan, produces a warning and stays out of the index; if an earlier version of it was indexed, its chunks are removed.
 
 ## Container image
 
@@ -216,7 +216,7 @@ Each chunk is sent to the configured embedding model, which converts the text in
 
 Qdrant stores each vector together with the chunk metadata required for retrieval and citations. The collection uses cosine distance, so search ranks vectors by their direction rather than their absolute magnitude. This project uses Qdrant's persistent embedded mode: the vector index and synchronization state live under the configured `[state].path`, and no separate Qdrant server is required.
 
-Synchronization treats the PDF directory as authoritative. Unchanged document versions are skipped, changed versions are replaced, and documents missing from the corpus are removed only after the remaining corpus synchronizes successfully.
+Synchronization treats the PDF directory as authoritative. Unchanged document versions are skipped, changed versions are replaced, and documents missing from the corpus are removed only after the remaining corpus synchronizes successfully. A document counts as unchanged only when its indexed chunks are exactly the chunks that the current file and `[chunking]` settings produce. Only new chunks are embedded, and the new chunks are written before the old ones are deleted, so a changed configuration or an interrupted run is repaired by the next `sync`.
 
 ### Dense retrieval and ANN
 

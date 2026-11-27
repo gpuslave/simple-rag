@@ -145,9 +145,11 @@ class SyncCorpus:
             )
             chunks = tuple(self._chunker.split(document, usable_pages))
             if not chunks:
-                raise SyncOperationError(
-                    SyncStage.CHUNKING,
-                    f"no indexable text found in {document.filename}",
+                # A scan without a text layer stays textless on every retry, so it
+                # is a warning: its old chunks go and removals elsewhere proceed.
+                warnings.append(
+                    f"no indexable text found in {document.filename}; "
+                    "the document is not indexed"
                 )
 
             current = {chunk.id for chunk in chunks}
