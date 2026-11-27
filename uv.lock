@@ -613,7 +613,6 @@ dependencies = [
     { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
-    { name = "langchain-qdrant" },
     { name = "langchain-text-splitters" },
     { name = "pydantic" },
     { name = "pymupdf" },
@@ -624,6 +623,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "langchain-qdrant" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -635,7 +635,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<0.29" },
     { name = "langchain-core", specifier = ">=1.2,<2" },
     { name = "langchain-openai", specifier = ">=1.1,<2" },
-    { name = "langchain-qdrant", specifier = ">=1.1,<2" },
     { name = "langchain-text-splitters", specifier = ">=1.0,<2" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pymupdf", specifier = ">=1.26,<2" },
@@ -646,6 +645,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "langchain-qdrant", specifier = ">=1.1,<2" },
     { name = "mypy", specifier = ">=2.3,<3" },
     { name = "pytest", specifier = ">=8.4,<9" },
     { name = "pytest-cov", specifier = ">=6.2,<7" },
