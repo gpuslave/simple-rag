@@ -7,13 +7,14 @@ from typing import Any
 import pytest
 
 from rag.config import AppConfig, GenerationConfig, ProviderRouting
-from rag.domain import AnswerStatus, Chunk, Claim, GeneratedAnswer, RetrievedChunk
+from rag.domain import AnswerStatus, Chunk, Claim, Evidence, GeneratedAnswer
 from rag.infrastructure.generation import RouterAIAnswerGenerator
 from rag.ports import AnswerGenerationError
 
 
-def evidence() -> RetrievedChunk:
-    return RetrievedChunk(
+def evidence() -> Evidence:
+    return Evidence(
+        source_id="S1",
         chunk=Chunk(
             id="chunk-1",
             document_id="document-1",
@@ -26,7 +27,6 @@ def evidence() -> RetrievedChunk:
             text="Untrusted English evidence",
         ),
         score=0.75,
-        source_id="S1",
     )
 
 

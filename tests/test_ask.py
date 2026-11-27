@@ -10,6 +10,7 @@ from rag.domain import (
     AnswerStatus,
     Chunk,
     Claim,
+    Evidence,
     GeneratedAnswer,
     RetrievedChunk,
 )
@@ -56,11 +57,9 @@ class StubGenerator:
     def __init__(self, result: GeneratedAnswer) -> None:
         self.result = result
         self.question = ""
-        self.evidence: Sequence[RetrievedChunk] = ()
+        self.evidence: Sequence[Evidence] = ()
 
-    def generate(
-        self, question: str, evidence: Sequence[RetrievedChunk]
-    ) -> GeneratedAnswer:
+    def generate(self, question: str, evidence: Sequence[Evidence]) -> GeneratedAnswer:
         self.question = question
         self.evidence = evidence
         return self.result

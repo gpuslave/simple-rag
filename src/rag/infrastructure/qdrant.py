@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from langchain_core.embeddings import Embeddings
 from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
 from rag.domain import Chunk, IndexedDocumentVersion, SyncStage
-from rag.infrastructure.embeddings import EmbeddingRequestError
 from rag.ports import SyncOperationError
 
 COLLECTION_NAME = "chunks"
@@ -94,15 +92,14 @@ def _invalid_payload() -> LocalIndexError:
     return LocalIndexError("local index contains invalid chunk metadata")
 
 
-class LangChainQdrantChunkIndex:
-    def __init__(self, state_path: Path, embeddings: Embeddings) -> None:
+class QdrantChunkIndex:
+    def __init__(self, state_path: Path) -> None:
         self._path = state_path / "qdrant"
-        self._embeddings = embeddings
 
     def inventory(self) -> tuple[IndexedDocumentVersion, ...]:
         if not self._path.exists():
             return ()
-        grouped: dict[tuple[str, str], list[Chunk]] = {}
+        grouped: dict[tuple[str, str], list[tuple[str, Chunk]]] = {}
         with self._client("unable to inspect the local Qdrant index") as client:
             if not client.collection_exists(COLLECTION_NAME):
                 return ()
@@ -118,51 +115,36 @@ class LangChainQdrantChunkIndex:
                 for record in records:
                     chunk = chunk_from_payload(record.payload)
                     key = (chunk.document_id, chunk.content_hash)
-                    grouped.setdefault(key, []).append(chunk)
+                    grouped.setdefault(key, []).append((str(record.id), chunk))
                 if offset is None:
                     break
         return tuple(
             IndexedDocumentVersion(
                 document_id=document_id,
-                source_path=chunks[0].source_path,
-                filename=chunks[0].filename,
+                source_path=points[0][1].source_path,
+                filename=points[0][1].filename,
                 content_hash=content_hash,
-                chunk_ids=tuple(sorted(chunk.id for chunk in chunks)),
+                chunk_ids=tuple(sorted(point_id for point_id, _ in points)),
             )
-            for (document_id, content_hash), chunks in sorted(grouped.items())
+            for (document_id, content_hash), points in sorted(grouped.items())
         )
 
-    def contains_all(self, chunk_ids: Sequence[str]) -> bool:
-        if not chunk_ids or not self._path.exists():
-            return False
-        with self._client("unable to inspect the local Qdrant index") as client:
-            if not client.collection_exists(COLLECTION_NAME):
-                return False
-            records = client.retrieve(
-                collection_name=COLLECTION_NAME,
-                ids=list(chunk_ids),
-                with_payload=False,
-                with_vectors=False,
-            )
-            return {str(record.id) for record in records} == set(chunk_ids)
-
-    def index(self, chunks: Sequence[Chunk]) -> None:
+    def index(
+        self, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float]]
+    ) -> None:
         if not chunks:
             return
-        try:
-            vectors = self._embeddings.embed_documents([chunk.text for chunk in chunks])
-        except EmbeddingRequestError as exc:
-            raise SyncOperationError(SyncStage.EMBEDDING, str(exc)) from exc
+        dimension = len(vectors[0])
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._client("unable to update the local Qdrant index") as client:
-            if not vectors or any(len(vector) != len(vectors[0]) for vector in vectors):
-                raise ValueError("embedding response has inconsistent dimensions")
-            if not client.collection_exists(COLLECTION_NAME):
+            if client.collection_exists(COLLECTION_NAME):
+                self._require_dimension(client, dimension)
+            else:
                 client.create_collection(
                     collection_name=COLLECTION_NAME,
                     vectors_config={
                         "": qdrant_models.VectorParams(
-                            size=len(vectors[0]),
+                            size=dimension,
                             distance=qdrant_models.Distance.COSINE,
                         )
                     },
@@ -171,41 +153,19 @@ class LangChainQdrantChunkIndex:
                 collection_name=COLLECTION_NAME,
                 points=[
                     qdrant_models.PointStruct(
-                        id=chunk.id, vector={"": vector}, payload=to_payload(chunk)
+                        id=chunk.id,
+                        vector={"": list(vector)},
+                        payload=to_payload(chunk),
                     )
                     for chunk, vector in zip(chunks, vectors, strict=True)
                 ],
                 wait=True,
             )
 
-    def delete_version(self, document_id: str, content_hash: str) -> None:
-        self._delete(
-            qdrant_models.Filter(
-                must=[
-                    self._match("metadata.document_id", document_id),
-                    self._match("metadata.content_hash", content_hash),
-                ]
-            )
-        )
-
-    def delete_other_versions(self, document_id: str, keep_hash: str) -> None:
-        self._delete(
-            qdrant_models.Filter(
-                must=[self._match("metadata.document_id", document_id)],
-                must_not=[self._match("metadata.content_hash", keep_hash)],
-            )
-        )
-
-    def delete_document(self, document_id: str) -> None:
-        self._delete(
-            qdrant_models.Filter(
-                must=[self._match("metadata.document_id", document_id)]
-            )
-        )
-
-    def _delete(self, points_filter: qdrant_models.Filter) -> None:
-        if not self._path.exists():
+    def delete_chunks(self, chunk_ids: Collection[str]) -> None:
+        if not chunk_ids or not self._path.exists():
             return
+        points: list[qdrant_models.ExtendedPointId] = sorted(chunk_ids)
         with self._client(
             "unable to remove data from the local Qdrant index"
         ) as client:
@@ -213,7 +173,7 @@ class LangChainQdrantChunkIndex:
                 return
             client.delete(
                 collection_name=COLLECTION_NAME,
-                points_selector=qdrant_models.FilterSelector(filter=points_filter),
+                points_selector=qdrant_models.PointIdsList(points=points),
                 wait=True,
             )
 
@@ -230,8 +190,12 @@ class LangChainQdrantChunkIndex:
             raise SyncOperationError(SyncStage.STORAGE, failure) from exc
 
     @staticmethod
-    def _match(key: str, value: str) -> qdrant_models.FieldCondition:
-        return qdrant_models.FieldCondition(
-            key=key,
-            match=qdrant_models.MatchValue(value=value),
-        )
+    def _require_dimension(client: QdrantClient, dimension: int) -> None:
+        vectors = client.get_collection(COLLECTION_NAME).config.params.vectors
+        params = vectors.get("") if isinstance(vectors, dict) else vectors
+        if params is not None and params.size != dimension:
+            raise SyncOperationError(
+                SyncStage.STORAGE,
+                f"embedding dimension {dimension} differs from index dimension "
+                f"{params.size}; rebuild the index",
+            )

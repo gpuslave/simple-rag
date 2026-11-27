@@ -192,3 +192,84 @@ def test_ask_without_a_collection_spends_no_embedding_call(
     assert result.exit_code == 1
     assert result.stderr == "error: local index is missing; run rag sync first\n"
     assert embeddings.queries == []
+
+
+def fresh_index_texts(
+    tmp_path: Path, corpus: Path, *, size: int = 800, overlap: int = 100
+) -> list[str]:
+    """What a first sync of the corpus into an empty index stores."""
+    state = tmp_path / f"fresh-{size}"
+    config = write_config(tmp_path, corpus, state=state, size=size, overlap=overlap)
+    assert sync(config).exit_code == 0
+    return indexed_texts(state)
+
+
+def test_interrupted_replacement_converges_on_the_next_sync(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    pdf = corpus / "doc.pdf"
+    make_pdf(pdf, ["old statement about alpha"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+
+    make_pdf(pdf, ["new statement about beta"])
+
+    def fail_delete(*_: Any, **__: Any) -> None:
+        raise RuntimeError("simulated crash before the old version is removed")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QdrantClient, "delete", fail_delete)
+        assert sync(config).exit_code == 1
+    batches_after_interruption = len(embeddings.batches)
+
+    assert sync(config).exit_code == 0
+    assert sync(config).exit_code == 0
+
+    assert indexed_texts(tmp_path / "state") == ["new statement about beta"]
+    assert len(embeddings.batches) == batches_after_interruption
+
+
+def test_chunking_change_replaces_the_previous_chunking(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "doc.pdf", [words(400)])
+    assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
+
+    rechunked = write_config(tmp_path, corpus, size=400, overlap=50)
+    assert sync(rechunked).exit_code == 0
+    again = sync(rechunked, "--json")
+
+    assert indexed_texts(tmp_path / "state") == fresh_index_texts(
+        tmp_path, corpus, size=400, overlap=50
+    )
+    assert '"outcome": "skipped"' in again.stdout
+
+
+def test_chunking_change_embeds_only_new_chunks(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "doc.pdf", ["short alpha note", words(400)])
+    assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
+    embeddings.batches.clear()
+
+    assert sync(write_config(tmp_path, corpus, size=400, overlap=50)).exit_code == 0
+
+    embedded = [text for batch in embeddings.batches for text in batch]
+    assert embedded
+    assert "short alpha note" not in embedded
+
+
+def test_failed_reembedding_keeps_the_usable_version(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "doc.pdf", [words(400)])
+    assert sync(write_config(tmp_path, corpus, size=40, overlap=5)).exit_code == 0
+    before = indexed_texts(tmp_path / "state")
+
+    embeddings.fail = True
+    result = sync(write_config(tmp_path, corpus, size=400, overlap=50))
+
+    assert result.exit_code == 1
+    assert "embedding: RouterAI document embedding failed" in result.stderr
+    assert "upstream detail" not in result.output
+    assert indexed_texts(tmp_path / "state") == before

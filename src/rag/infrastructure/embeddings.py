@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-from langchain_core.embeddings import Embeddings
+from collections.abc import Sequence
+
 from langchain_openai import OpenAIEmbeddings
 from pydantic import SecretStr
 
 from rag.config import AppConfig
+from rag.ports import EmbeddingError
 
 
-class EmbeddingRequestError(RuntimeError):
-    """A safe-to-display embedding request failure."""
-
-
-class RouterAIEmbeddings(Embeddings):
+class RouterAIEmbeddings:
     def __init__(self, config: AppConfig) -> None:
         self._delegate = OpenAIEmbeddings(
             model=config.embedding_model,
@@ -23,14 +21,14 @@ class RouterAIEmbeddings(Embeddings):
             max_retries=2,
         )
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         try:
-            return self._delegate.embed_documents(texts)
+            return self._delegate.embed_documents(list(texts))
         except Exception as exc:
-            raise EmbeddingRequestError("RouterAI document embedding failed") from exc
+            raise EmbeddingError("RouterAI document embedding failed") from exc
 
     def embed_query(self, text: str) -> list[float]:
         try:
             return self._delegate.embed_query(text)
         except Exception as exc:
-            raise EmbeddingRequestError("RouterAI query embedding failed") from exc
+            raise EmbeddingError("RouterAI query embedding failed") from exc

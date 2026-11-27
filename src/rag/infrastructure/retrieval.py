@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from rag.domain import RetrievedChunk
-from rag.ports import QueryEmbeddingProvider, RetrievalError
+from rag.ports import EmbeddingError, QueryEmbeddingProvider, RetrievalError
 
 from .qdrant import COLLECTION_NAME, LocalIndexError, chunk_from_payload, open_index
 
@@ -47,7 +47,7 @@ class QdrantDenseRetriever:
     def _embed(self, query: str) -> list[float]:
         try:
             vector = list(self._embeddings.embed_query(query))
-        except Exception as exc:
+        except EmbeddingError as exc:
             raise RetrievalError("unable to embed the question") from exc
         if not vector:
             raise RetrievalError("question embedding was empty")

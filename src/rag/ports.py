@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from rag.domain import (
     Chunk,
     Document,
+    Evidence,
     GeneratedAnswer,
     IndexedDocumentVersion,
     Page,
     RetrievedChunk,
-    SyncReport,
     SyncStage,
 )
 
@@ -38,6 +38,10 @@ class PageChunker(Protocol):
     def split(self, document: Document, pages: Sequence[Page]) -> Sequence[Chunk]: ...
 
 
+class EmbeddingError(RuntimeError):
+    """A safe-to-display embedding failure."""
+
+
 class QueryEmbeddingProvider(Protocol):
     def embed_query(self, text: str) -> Sequence[float]: ...
 
@@ -52,26 +56,18 @@ class Retriever(Protocol):
 
 class AnswerGenerator(Protocol):
     def generate(
-        self, question: str, evidence: Sequence[RetrievedChunk]
+        self, question: str, evidence: Sequence[Evidence]
     ) -> GeneratedAnswer: ...
-
-
-class CorpusSynchronizer(Protocol):
-    def synchronize(self, *, dry_run: bool = False) -> SyncReport: ...
 
 
 class ChunkIndex(Protocol):
     def inventory(self) -> Sequence[IndexedDocumentVersion]: ...
 
-    def contains_all(self, chunk_ids: Sequence[str]) -> bool: ...
+    def index(
+        self, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float]]
+    ) -> None: ...
 
-    def index(self, chunks: Sequence[Chunk]) -> None: ...
-
-    def delete_version(self, document_id: str, content_hash: str) -> None: ...
-
-    def delete_other_versions(self, document_id: str, keep_hash: str) -> None: ...
-
-    def delete_document(self, document_id: str) -> None: ...
+    def delete_chunks(self, chunk_ids: Collection[str]) -> None: ...
 
 
 class SyncOperationError(RuntimeError):

@@ -9,7 +9,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from rag.config import AppConfig
-from rag.domain import GeneratedAnswer, RetrievedChunk
+from rag.domain import Evidence, GeneratedAnswer
 from rag.ports import AnswerGenerationError
 
 SYSTEM_PROMPT = """You answer questions using only the supplied evidence.
@@ -47,9 +47,7 @@ class RouterAIAnswerGenerator:
             ),
         )
 
-    def generate(
-        self, question: str, evidence: Sequence[RetrievedChunk]
-    ) -> GeneratedAnswer:
+    def generate(self, question: str, evidence: Sequence[Evidence]) -> GeneratedAnswer:
         request = {
             "question": question,
             "evidence": [self._evidence_item(item) for item in evidence],
@@ -67,9 +65,7 @@ class RouterAIAnswerGenerator:
             ) from exc
 
     @staticmethod
-    def _evidence_item(item: RetrievedChunk) -> dict[str, object]:
-        if item.source_id is None:
-            raise AnswerGenerationError("evidence source ID is missing")
+    def _evidence_item(item: Evidence) -> dict[str, object]:
         return {
             "source_id": item.source_id,
             "filename": item.chunk.filename,

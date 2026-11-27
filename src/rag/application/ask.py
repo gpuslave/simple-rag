@@ -9,6 +9,7 @@ from rag.domain import (
     AnswerResult,
     AnswerStatus,
     Claim,
+    Evidence,
     EvidenceCitation,
     GeneratedAnswer,
     PageReference,
@@ -48,8 +49,8 @@ class AnswerQuestion:
 
     def _select_evidence(
         self, candidates: Sequence[RetrievedChunk]
-    ) -> tuple[RetrievedChunk, ...]:
-        selected: list[RetrievedChunk] = []
+    ) -> tuple[Evidence, ...]:
+        selected: list[Evidence] = []
         seen_chunks: set[str] = set()
         page_counts: defaultdict[tuple[str, int], int] = defaultdict(int)
 
@@ -61,7 +62,11 @@ class AnswerQuestion:
             if page_counts[page_key] >= self.max_chunks_per_page:
                 continue
             selected.append(
-                candidate.model_copy(update={"source_id": f"S{len(selected) + 1}"})
+                Evidence(
+                    source_id=f"S{len(selected) + 1}",
+                    chunk=chunk,
+                    score=candidate.score,
+                )
             )
             seen_chunks.add(chunk.id)
             page_counts[page_key] += 1
@@ -73,7 +78,7 @@ class AnswerQuestion:
     @staticmethod
     def _validate(
         generated: GeneratedAnswer,
-        evidence: tuple[RetrievedChunk, ...],
+        evidence: tuple[Evidence, ...],
     ) -> AnswerResult:
         if generated.status is AnswerStatus.INSUFFICIENT_EVIDENCE:
             if generated.claims:
@@ -85,9 +90,7 @@ class AnswerQuestion:
         if not generated.claims:
             raise AnswerValidationError("generation model returned no cited claims")
 
-        available = {
-            item.source_id: item for item in evidence if item.source_id is not None
-        }
+        available = {item.source_id: item for item in evidence}
         citation_ids: list[str] = []
         validated_claims: list[ValidatedClaim] = []
         for claim in generated.claims:
@@ -137,7 +140,7 @@ class AnswerQuestion:
     @staticmethod
     def _page_references(
         claim: Claim,
-        available: dict[str, RetrievedChunk],
+        available: dict[str, Evidence],
     ) -> tuple[PageReference, ...]:
         document_order: list[Path] = []
         pages_by_document: dict[Path, dict[int, list[str]]] = {}

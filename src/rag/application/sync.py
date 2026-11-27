@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from rag.domain import (
     Chunk,
@@ -20,6 +21,8 @@ from rag.ports import (
     ChunkIndex,
     CorpusSource,
     CorpusSourceError,
+    EmbeddingError,
+    EmbeddingProvider,
     PageChunker,
     PdfExtractor,
     SyncOperationError,
@@ -30,17 +33,29 @@ class SyncExecutionError(RuntimeError):
     """A safe-to-display synchronization failure."""
 
 
+@dataclass(frozen=True)
+class _DocumentResult:
+    change: SyncChange
+    indexed_pages: int = 0
+    indexed_chunks: int = 0
+    skipped_pages: tuple[SkippedPage, ...] = ()
+    warnings: tuple[str, ...] = ()
+    failure: SyncFailure | None = None
+
+
 class SyncCorpus:
     def __init__(
         self,
         source: CorpusSource,
         extractor: PdfExtractor,
         chunker: PageChunker,
+        embeddings: EmbeddingProvider,
         index: ChunkIndex,
     ) -> None:
         self._source = source
         self._extractor = extractor
         self._chunker = chunker
+        self._embeddings = embeddings
         self._index = index
 
     def synchronize(self, *, dry_run: bool = False) -> SyncReport:
@@ -56,160 +71,190 @@ class SyncCorpus:
         for version in inventory:
             versions_by_document[version.document_id].append(version)
 
-        indexed_documents = 0
-        unchanged_documents = 0
-        indexed_pages = 0
-        indexed_chunks = 0
-        skipped_pages: list[SkippedPage] = []
-        changes: list[SyncChange] = []
-        warnings: list[str] = []
-        failures: list[SyncFailure] = []
-
-        for document in documents:
-            versions = versions_by_document.get(document.id, [])
-            previous_hash = self._previous_hash(versions, document.content_hash)
-            action = SyncAction.UPDATE if versions else SyncAction.ADD
-            try:
-                pages = tuple(self._extractor.extract(document))
-                usable_pages = self._usable_pages(
-                    document, pages, skipped_pages, warnings
-                )
-                chunks = tuple(self._chunker.split(document, usable_pages))
-                if not chunks:
-                    raise SyncOperationError(
-                        SyncStage.CHUNKING,
-                        f"no indexable text found in {document.filename}",
-                    )
-
-                matching = next(
-                    (
-                        version
-                        for version in versions
-                        if version.content_hash == document.content_hash
-                    ),
-                    None,
-                )
-                if matching is not None and self._index.contains_all(
-                    [chunk.id for chunk in chunks]
-                ):
-                    unchanged_documents += 1
-                    changes.append(
-                        self._change(
-                            document,
-                            SyncAction.SKIP,
-                            SyncOutcome.SKIPPED,
-                            matching.content_hash,
-                        )
-                    )
-                    continue
-
-                if dry_run:
-                    changes.append(
-                        self._change(
-                            document, action, SyncOutcome.PLANNED, previous_hash
-                        )
-                    )
-                    continue
-
-                self._stage_version(document, chunks, warnings)
-                self._index.delete_other_versions(document.id, document.content_hash)
-                indexed_documents += 1
-                indexed_pages += len(usable_pages)
-                indexed_chunks += len(chunks)
-                changes.append(
-                    self._change(document, action, SyncOutcome.COMPLETED, previous_hash)
-                )
-            except SyncOperationError as exc:
-                failures.append(
-                    SyncFailure(
-                        source_path=document.source_path,
-                        stage=exc.stage,
-                        message=str(exc),
-                    )
-                )
-                changes.append(
-                    self._change(document, action, SyncOutcome.FAILED, previous_hash)
-                )
-
+        results = [
+            self._sync_document(
+                document, versions_by_document.get(document.id, []), dry_run=dry_run
+            )
+            for document in documents
+        ]
+        deferred = any(result.failure is not None for result in results)
         present_ids = {document.id for document in documents}
-        missing = self._missing_documents(inventory, present_ids)
-        if failures:
-            for version in missing:
-                changes.append(self._removal_change(version, SyncOutcome.DEFERRED))
-        elif dry_run:
-            for version in missing:
-                changes.append(self._removal_change(version, SyncOutcome.PLANNED))
-        else:
-            for version in missing:
-                try:
-                    self._index.delete_document(version.document_id)
-                    changes.append(self._removal_change(version, SyncOutcome.COMPLETED))
-                except SyncOperationError as exc:
-                    failures.append(
-                        SyncFailure(
-                            source_path=version.source_path,
-                            stage=exc.stage,
-                            message=str(exc),
-                        )
-                    )
-                    changes.append(self._removal_change(version, SyncOutcome.FAILED))
+        missing = sorted(
+            (
+                versions
+                for document_id, versions in versions_by_document.items()
+                if document_id not in present_ids
+            ),
+            key=lambda versions: str(versions[0].source_path),
+        )
+        results.extend(
+            self._remove_document(versions, dry_run=dry_run, deferred=deferred)
+            for versions in missing
+        )
 
         return SyncReport(
             dry_run=dry_run,
-            indexed_documents=indexed_documents,
-            unchanged_documents=unchanged_documents,
-            indexed_pages=indexed_pages,
-            indexed_chunks=indexed_chunks,
-            skipped_pages=tuple(skipped_pages),
-            changes=tuple(changes),
-            warnings=tuple(warnings),
-            failures=tuple(failures),
+            indexed_documents=sum(1 for result in results if result.indexed_chunks > 0),
+            unchanged_documents=sum(
+                1 for result in results if result.change.outcome is SyncOutcome.SKIPPED
+            ),
+            indexed_pages=sum(result.indexed_pages for result in results),
+            indexed_chunks=sum(result.indexed_chunks for result in results),
+            skipped_pages=tuple(
+                page for result in results for page in result.skipped_pages
+            ),
+            changes=tuple(result.change for result in results),
+            warnings=tuple(
+                warning for result in results for warning in result.warnings
+            ),
+            failures=tuple(
+                result.failure for result in results if result.failure is not None
+            ),
         )
 
-    def _stage_version(
-        self, document: Document, chunks: Sequence[Chunk], warnings: list[str]
-    ) -> None:
+    def _sync_document(
+        self,
+        document: Document,
+        versions: Sequence[IndexedDocumentVersion],
+        *,
+        dry_run: bool,
+    ) -> _DocumentResult:
+        # Chunk ids derive from the content hash, the page and the chunk text, so
+        # comparing id sets catches content changes, [chunking] changes and the
+        # leftovers of an interrupted run alike.
+        existing = {chunk_id for version in versions for chunk_id in version.chunk_ids}
+        action = SyncAction.UPDATE if versions else SyncAction.ADD
+        previous_hash = self._previous_hash(versions, document.content_hash)
+        skipped_pages: tuple[SkippedPage, ...] = ()
+        warnings: list[str] = []
         try:
-            self._index.index(chunks)
-            if not self._index.contains_all([chunk.id for chunk in chunks]):
+            pages = tuple(self._extractor.extract(document))
+            usable_pages, skipped_pages = self._split_textless(document, pages)
+            warnings.extend(
+                f"textless page skipped: {document.filename}, PDF p. {page.viewer_page}"
+                for page in skipped_pages
+            )
+            chunks = tuple(self._chunker.split(document, usable_pages))
+            if not chunks:
                 raise SyncOperationError(
-                    SyncStage.STORAGE,
-                    f"incomplete upload for {document.filename}",
+                    SyncStage.CHUNKING,
+                    f"no indexable text found in {document.filename}",
                 )
-        except SyncOperationError:
-            try:
-                self._index.delete_version(document.id, document.content_hash)
-            except SyncOperationError as cleanup_error:
-                warnings.append(
-                    f"partial upload cleanup failed for {document.filename}: "
-                    f"{cleanup_error}"
+
+            current = {chunk.id for chunk in chunks}
+            if current == existing:
+                return _DocumentResult(
+                    change=self._change(
+                        document, SyncAction.SKIP, SyncOutcome.SKIPPED, previous_hash
+                    ),
+                    skipped_pages=skipped_pages,
+                    warnings=tuple(warnings),
                 )
-            raise
+            if dry_run:
+                return _DocumentResult(
+                    change=self._change(
+                        document, action, SyncOutcome.PLANNED, previous_hash
+                    ),
+                    skipped_pages=skipped_pages,
+                    warnings=tuple(warnings),
+                )
+
+            new_chunks = tuple(chunk for chunk in chunks if chunk.id not in existing)
+            if new_chunks:
+                vectors = self._embed(new_chunks)
+                try:
+                    self._index.index(new_chunks, vectors)
+                except SyncOperationError:
+                    warnings.extend(self._discard(document, new_chunks))
+                    raise
+            self._index.delete_chunks(existing - current)
+        except SyncOperationError as exc:
+            return _DocumentResult(
+                change=self._change(
+                    document, action, SyncOutcome.FAILED, previous_hash
+                ),
+                skipped_pages=skipped_pages,
+                warnings=tuple(warnings),
+                failure=SyncFailure(
+                    source_path=document.source_path,
+                    stage=exc.stage,
+                    message=str(exc),
+                ),
+            )
+
+        return _DocumentResult(
+            change=self._change(document, action, SyncOutcome.COMPLETED, previous_hash),
+            indexed_pages=len(usable_pages),
+            indexed_chunks=len(chunks),
+            skipped_pages=skipped_pages,
+            warnings=tuple(warnings),
+        )
+
+    def _remove_document(
+        self,
+        versions: Sequence[IndexedDocumentVersion],
+        *,
+        dry_run: bool,
+        deferred: bool,
+    ) -> _DocumentResult:
+        first = versions[0]
+        if deferred:
+            return _DocumentResult(self._removal_change(first, SyncOutcome.DEFERRED))
+        if dry_run:
+            return _DocumentResult(self._removal_change(first, SyncOutcome.PLANNED))
+        try:
+            self._index.delete_chunks(
+                {chunk_id for version in versions for chunk_id in version.chunk_ids}
+            )
+        except SyncOperationError as exc:
+            return _DocumentResult(
+                change=self._removal_change(first, SyncOutcome.FAILED),
+                failure=SyncFailure(
+                    source_path=first.source_path,
+                    stage=exc.stage,
+                    message=str(exc),
+                ),
+            )
+        return _DocumentResult(self._removal_change(first, SyncOutcome.COMPLETED))
+
+    def _embed(self, chunks: Sequence[Chunk]) -> Sequence[Sequence[float]]:
+        try:
+            vectors = self._embeddings.embed_documents([chunk.text for chunk in chunks])
+        except EmbeddingError as exc:
+            raise SyncOperationError(SyncStage.EMBEDDING, str(exc)) from exc
+        if len(vectors) != len(chunks):
+            raise SyncOperationError(
+                SyncStage.EMBEDDING, "embedding response does not match the chunks"
+            )
+        if not vectors[0] or any(len(vector) != len(vectors[0]) for vector in vectors):
+            raise SyncOperationError(
+                SyncStage.EMBEDDING, "embedding response has inconsistent dimensions"
+            )
+        return vectors
+
+    def _discard(self, document: Document, chunks: Sequence[Chunk]) -> tuple[str, ...]:
+        try:
+            self._index.delete_chunks({chunk.id for chunk in chunks})
+        except SyncOperationError as exc:
+            return (f"partial upload cleanup failed for {document.filename}: {exc}",)
+        return ()
 
     @staticmethod
-    def _usable_pages(
-        document: Document,
-        pages: Sequence[Page],
-        skipped_pages: list[SkippedPage],
-        warnings: list[str],
-    ) -> tuple[Page, ...]:
-        usable: list[Page] = []
-        for page in pages:
-            if page.text.strip():
-                usable.append(page)
-                continue
-            skipped_pages.append(
-                SkippedPage(
-                    source_path=document.source_path,
-                    viewer_page=page.viewer_page,
-                    page_label=page.label,
-                    reason="textless page",
-                )
+    def _split_textless(
+        document: Document, pages: Sequence[Page]
+    ) -> tuple[tuple[Page, ...], tuple[SkippedPage, ...]]:
+        usable = tuple(page for page in pages if page.text.strip())
+        skipped = tuple(
+            SkippedPage(
+                source_path=document.source_path,
+                viewer_page=page.viewer_page,
+                page_label=page.label,
+                reason="textless page",
             )
-            warnings.append(
-                f"textless page skipped: {document.filename}, PDF p. {page.viewer_page}"
-            )
-        return tuple(usable)
+            for page in pages
+            if not page.text.strip()
+        )
+        return usable, skipped
 
     @staticmethod
     def _previous_hash(
@@ -223,16 +268,6 @@ class SyncCorpus:
             ),
             versions[0].content_hash if versions else None,
         )
-
-    @staticmethod
-    def _missing_documents(
-        inventory: Sequence[IndexedDocumentVersion], present_ids: set[str]
-    ) -> tuple[IndexedDocumentVersion, ...]:
-        missing: dict[str, IndexedDocumentVersion] = {}
-        for version in inventory:
-            if version.document_id not in present_ids:
-                missing.setdefault(version.document_id, version)
-        return tuple(sorted(missing.values(), key=lambda item: str(item.source_path)))
 
     @staticmethod
     def _change(

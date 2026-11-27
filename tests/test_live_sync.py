@@ -11,7 +11,7 @@ from rag.infrastructure.chunking import LangChainPageChunker
 from rag.infrastructure.embeddings import RouterAIEmbeddings
 from rag.infrastructure.filesystem import LocalCorpusSource
 from rag.infrastructure.pdf import PyMuPdfExtractor
-from rag.infrastructure.qdrant import LangChainQdrantChunkIndex
+from rag.infrastructure.qdrant import QdrantChunkIndex
 
 
 @pytest.mark.live
@@ -39,10 +39,8 @@ def test_live_routerai_sync_persists_sample_and_skips_second_embedding(
             chunk_size=config.chunking.size,
             chunk_overlap=config.chunking.overlap,
         ),
-        index=LangChainQdrantChunkIndex(
-            config.state_path,
-            RouterAIEmbeddings(config),
-        ),
+        embeddings=RouterAIEmbeddings(config),
+        index=QdrantChunkIndex(config.state_path),
     )
 
     first = synchronizer.synchronize()

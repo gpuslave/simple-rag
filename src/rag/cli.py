@@ -16,7 +16,7 @@ from rag.infrastructure.embeddings import RouterAIEmbeddings
 from rag.infrastructure.filesystem import LocalCorpusSource
 from rag.infrastructure.generation import RouterAIAnswerGenerator
 from rag.infrastructure.pdf import PyMuPdfExtractor
-from rag.infrastructure.qdrant import LangChainQdrantChunkIndex
+from rag.infrastructure.qdrant import QdrantChunkIndex
 from rag.infrastructure.retrieval import QdrantDenseRetriever
 from rag.infrastructure.routerai import GatewayDiagnosticError, RouterAIDiagnostics
 from rag.ports import AnswerGenerationError, RetrievalError
@@ -74,10 +74,8 @@ def _build_synchronizer(config: AppConfig) -> SyncCorpus:
             chunk_size=config.chunking.size,
             chunk_overlap=config.chunking.overlap,
         ),
-        index=LangChainQdrantChunkIndex(
-            config.state_path,
-            RouterAIEmbeddings(config),
-        ),
+        embeddings=RouterAIEmbeddings(config),
+        index=QdrantChunkIndex(config.state_path),
     )
 
 

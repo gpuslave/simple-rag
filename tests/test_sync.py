@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
+import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
@@ -18,20 +19,23 @@ from rag.domain import (
     SyncStage,
 )
 from rag.domain.identity import chunk_id, document_id, page_id
-from rag.infrastructure.embeddings import EmbeddingRequestError
-from rag.infrastructure.qdrant import COLLECTION_NAME, LangChainQdrantChunkIndex
-from rag.ports import ChunkIndex, SyncOperationError
+from rag.infrastructure.qdrant import COLLECTION_NAME, QdrantChunkIndex
+from rag.ports import ChunkIndex, EmbeddingError, SyncOperationError
 
 
 class CountingEmbeddings(Embeddings):
+    """Also a LangChain `Embeddings`, for the payload-compatibility check."""
+
     def __init__(self, *, fail: bool = False) -> None:
         self.document_calls = 0
+        self.texts: list[str] = []
         self.fail = fail
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         self.document_calls += 1
         if self.fail:
-            raise EmbeddingRequestError("RouterAI document embedding failed")
+            raise EmbeddingError("RouterAI document embedding failed")
+        self.texts.extend(texts)
         return [self._vector(text) for text in texts]
 
     def embed_query(self, text: str) -> list[float]:
@@ -122,21 +126,23 @@ class PartialUploadIndex:
     def inventory(self) -> Sequence[IndexedDocumentVersion]:
         return self.delegate.inventory()
 
-    def contains_all(self, chunk_ids: Sequence[str]) -> bool:
-        return self.delegate.contains_all(chunk_ids)
-
-    def index(self, chunks: Sequence[Chunk]) -> None:
-        self.delegate.index(chunks[:1])
+    def index(
+        self, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float]]
+    ) -> None:
+        self.delegate.index(chunks[:1], vectors[:1])
         raise SyncOperationError(SyncStage.STORAGE, "simulated partial upload")
 
-    def delete_version(self, document_id: str, content_hash: str) -> None:
-        self.delegate.delete_version(document_id, content_hash)
+    def delete_chunks(self, chunk_ids: Collection[str]) -> None:
+        self.delegate.delete_chunks(chunk_ids)
 
-    def delete_other_versions(self, document_id: str, keep_hash: str) -> None:
-        self.delegate.delete_other_versions(document_id, keep_hash)
 
-    def delete_document(self, document_id: str) -> None:
-        self.delegate.delete_document(document_id)
+class ShapedEmbeddings(CountingEmbeddings):
+    def __init__(self, vectors: list[list[float]]) -> None:
+        super().__init__()
+        self.vectors = vectors
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self.vectors
 
 
 def version(path: Path, marker: str) -> Document:
@@ -189,9 +195,13 @@ def test_persists_retrievable_chunks_and_skips_unchanged_version(
 ) -> None:
     document, pages, chunks = content(tmp_path)
     embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
+    index = QdrantChunkIndex(tmp_path / "state")
     sync = SyncCorpus(
-        StaticSource(document), StaticExtractor(pages), StaticChunker(chunks), index
+        StaticSource(document),
+        StaticExtractor(pages),
+        StaticChunker(chunks),
+        embeddings,
+        index,
     )
 
     first = sync.synchronize()
@@ -241,9 +251,12 @@ def test_persists_retrievable_chunks_and_skips_unchanged_version(
 
 def test_embedding_failure_is_reported_without_exposing_details(tmp_path: Path) -> None:
     document, pages, chunks = content(tmp_path)
-    index = LangChainQdrantChunkIndex(tmp_path / "state", CountingEmbeddings(fail=True))
     sync = SyncCorpus(
-        StaticSource(document), StaticExtractor(pages), StaticChunker(chunks), index
+        StaticSource(document),
+        StaticExtractor(pages),
+        StaticChunker(chunks),
+        CountingEmbeddings(fail=True),
+        QdrantChunkIndex(tmp_path / "state"),
     )
 
     report = sync.synchronize()
@@ -253,7 +266,54 @@ def test_embedding_failure_is_reported_without_exposing_details(tmp_path: Path) 
     assert report.failures[0].message == "RouterAI document embedding failed"
 
 
-def test_partial_chunk_set_is_not_treated_as_unchanged(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "vectors",
+    [[], [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [[]]],
+    ids=["no vectors", "too many vectors", "empty vector"],
+)
+def test_malformed_embedding_response_is_an_embedding_failure(
+    tmp_path: Path, vectors: list[list[float]]
+) -> None:
+    document, pages, chunks = content(tmp_path)
+    sync = SyncCorpus(
+        StaticSource(document),
+        StaticExtractor(pages),
+        StaticChunker(chunks),
+        ShapedEmbeddings(vectors),
+        QdrantChunkIndex(tmp_path / "state"),
+    )
+
+    report = sync.synchronize()
+
+    assert report.failures[0].stage is SyncStage.EMBEDDING
+    assert report.changes[0].outcome is SyncOutcome.FAILED
+
+
+def test_embedding_dimension_change_asks_for_a_rebuild(tmp_path: Path) -> None:
+    old = version(tmp_path / "source.pdf", "a")
+    source = MutableSource([old])
+    index = QdrantChunkIndex(tmp_path / "state")
+    SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), CountingEmbeddings(), index
+    ).synchronize()
+
+    source.documents = [version(tmp_path / "source.pdf", "b")]
+    report = SyncCorpus(
+        source,
+        DocumentExtractor(),
+        DocumentChunker(),
+        ShapedEmbeddings([[1.0, 0.0, 0.0, 0.0]]),
+        index,
+    ).synchronize()
+
+    assert report.failures[0].stage is SyncStage.STORAGE
+    assert report.failures[0].message == (
+        "embedding dimension 4 differs from index dimension 3; rebuild the index"
+    )
+    assert [item.content_hash for item in index.inventory()] == [old.content_hash]
+
+
+def test_partial_chunk_set_embeds_only_the_missing_chunks(tmp_path: Path) -> None:
     document, pages, chunks = content(tmp_path)
     page = pages[0]
     second_text = "beta evidence"
@@ -265,23 +325,22 @@ def test_partial_chunk_set_is_not_treated_as_unchanged(tmp_path: Path) -> None:
         }
     )
     embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
-    index.index(chunks)
+    index = QdrantChunkIndex(tmp_path / "state")
+    index.index(chunks, embeddings.embed_documents([chunk.text for chunk in chunks]))
+    embeddings.texts.clear()
     sync = SyncCorpus(
         StaticSource(document),
         StaticExtractor(pages),
         StaticChunker((*chunks, second)),
+        embeddings,
         index,
     )
 
     report = sync.synchronize()
 
     assert report.indexed_documents == 1
-    client = QdrantClient(path=str(tmp_path / "state" / "qdrant"))
-    try:
-        assert client.count(COLLECTION_NAME, exact=True).count == 2
-    finally:
-        client.close()
+    assert embeddings.texts == [second_text]
+    assert sorted(index.inventory()[0].chunk_ids) == sorted([chunks[0].id, second.id])
 
 
 def test_changed_document_replaces_previous_version_after_complete_upload(
@@ -290,9 +349,10 @@ def test_changed_document_replaces_previous_version_after_complete_upload(
     old = version(tmp_path / "source.pdf", "a")
     changed = version(tmp_path / "source.pdf", "b")
     source = MutableSource([old])
-    embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
-    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index)
+    index = QdrantChunkIndex(tmp_path / "state")
+    sync = SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), CountingEmbeddings(), index
+    )
     sync.synchronize()
 
     source.documents = [changed]
@@ -311,8 +371,8 @@ def test_embedding_failure_preserves_previous_usable_version(tmp_path: Path) -> 
     changed = version(tmp_path / "source.pdf", "b")
     source = MutableSource([old])
     embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
-    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index)
+    index = QdrantChunkIndex(tmp_path / "state")
+    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), embeddings, index)
     sync.synchronize()
 
     embeddings.fail = True
@@ -331,13 +391,13 @@ def test_partial_upload_is_cleaned_and_previous_version_is_preserved(
     changed = version(tmp_path / "source.pdf", "b")
     source = MutableSource([old])
     embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
+    index = QdrantChunkIndex(tmp_path / "state")
     chunker = DocumentChunker(chunks_per_page=2)
-    SyncCorpus(source, DocumentExtractor(), chunker, index).synchronize()
+    SyncCorpus(source, DocumentExtractor(), chunker, embeddings, index).synchronize()
 
     source.documents = [changed]
     report = SyncCorpus(
-        source, DocumentExtractor(), chunker, PartialUploadIndex(index)
+        source, DocumentExtractor(), chunker, embeddings, PartialUploadIndex(index)
     ).synchronize()
 
     assert report.failures[0].message == "simulated partial upload"
@@ -356,8 +416,8 @@ def test_dry_run_reports_exact_changes_without_writes_or_embeddings(
     added = version(tmp_path / "added.pdf", "c")
     source = MutableSource([old, missing])
     embeddings = CountingEmbeddings()
-    index = LangChainQdrantChunkIndex(tmp_path / "state", embeddings)
-    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index)
+    index = QdrantChunkIndex(tmp_path / "state")
+    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), embeddings, index)
     sync.synchronize()
     inventory_before = index.inventory()
     embedding_calls_before = embeddings.document_calls
@@ -379,8 +439,10 @@ def test_rename_is_applied_as_addition_and_removal(tmp_path: Path) -> None:
     old = version(tmp_path / "old.pdf", "a")
     renamed = version(tmp_path / "renamed.pdf", "a")
     source = MutableSource([old])
-    index = LangChainQdrantChunkIndex(tmp_path / "state", CountingEmbeddings())
-    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index)
+    index = QdrantChunkIndex(tmp_path / "state")
+    sync = SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), CountingEmbeddings(), index
+    )
     sync.synchronize()
 
     source.documents = [renamed]
@@ -399,14 +461,18 @@ def test_missing_document_deletion_is_deferred_when_present_document_fails(
     missing = version(tmp_path / "missing.pdf", "a")
     broken = version(tmp_path / "broken.pdf", "b")
     source = MutableSource([missing])
-    index = LangChainQdrantChunkIndex(tmp_path / "state", CountingEmbeddings())
-    SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index).synchronize()
+    embeddings = CountingEmbeddings()
+    index = QdrantChunkIndex(tmp_path / "state")
+    SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), embeddings, index
+    ).synchronize()
 
     source.documents = [broken]
     report = SyncCorpus(
         source,
         DocumentExtractor(fail_hash=broken.content_hash),
         DocumentChunker(),
+        embeddings,
         index,
     ).synchronize()
 
@@ -426,14 +492,18 @@ def test_successful_documents_advance_while_missing_deletion_is_deferred(
     missing = version(tmp_path / "missing.pdf", "m")
     broken = version(tmp_path / "broken.pdf", "b")
     source = MutableSource([old, missing])
-    index = LangChainQdrantChunkIndex(tmp_path / "state", CountingEmbeddings())
-    SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index).synchronize()
+    embeddings = CountingEmbeddings()
+    index = QdrantChunkIndex(tmp_path / "state")
+    SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), embeddings, index
+    ).synchronize()
 
     source.documents = [changed, broken]
     report = SyncCorpus(
         source,
         DocumentExtractor(fail_hash=broken.content_hash),
         DocumentChunker(),
+        embeddings,
         index,
     ).synchronize()
 
@@ -451,8 +521,10 @@ def test_successful_documents_advance_while_missing_deletion_is_deferred(
 def test_failure_free_sync_removes_missing_documents(tmp_path: Path) -> None:
     removed = version(tmp_path / "removed.pdf", "a")
     source = MutableSource([removed])
-    index = LangChainQdrantChunkIndex(tmp_path / "state", CountingEmbeddings())
-    sync = SyncCorpus(source, DocumentExtractor(), DocumentChunker(), index)
+    index = QdrantChunkIndex(tmp_path / "state")
+    sync = SyncCorpus(
+        source, DocumentExtractor(), DocumentChunker(), CountingEmbeddings(), index
+    )
     sync.synchronize()
 
     source.documents = []
