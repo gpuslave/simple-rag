@@ -155,3 +155,17 @@ def test_missing_corpus_fails_before_remote_probe(tmp_path: Path) -> None:
     )
     with pytest.raises(LocalDiagnosticError, match="corpus directory"):
         check_local_paths(settings)
+
+
+@pytest.mark.parametrize("payload", [{"data": None}, {"data": []}, {}])
+def test_unexpected_capability_payload_is_a_diagnostic_error(
+    tmp_path: Path, payload: dict[str, object]
+) -> None:
+    settings = config(tmp_path)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+
+    with (
+        RouterAIDiagnostics(settings, transport=transport) as gateway,
+        pytest.raises(GatewayDiagnosticError, match="no endpoint list"),
+    ):
+        run_doctor(settings, gateway)

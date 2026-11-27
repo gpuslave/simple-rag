@@ -38,15 +38,15 @@ typecheck:
 
 # Run live local and RouterAI readiness checks.
 doctor config="rag.toml.example":
-    uv run --locked rag doctor --config "{{ config }}"
+    uv run --locked rag doctor --config {{ quote(config) }}
 
 # Synchronize the authoritative PDF corpus into local Qdrant.
 sync config="rag.toml.example" *args:
-    uv run --locked rag sync --config "{{ config }}" {{ args }}
+    uv run --locked rag sync --config {{ quote(config) }} {{ args }}
 
 # Answer one independent question from indexed PDF evidence.
 ask question config="rag.toml.example" *args:
-    uv run --locked rag ask "{{ question }}" --config "{{ config }}" {{ args }}
+    uv run --locked rag ask {{ quote(question) }} --config {{ quote(config) }} {{ args }}
 
 # Verify the lockfile and run all offline checks.
 check: lint typecheck coverage

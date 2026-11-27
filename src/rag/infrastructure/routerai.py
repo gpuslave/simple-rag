@@ -59,7 +59,8 @@ class RouterAIDiagnostics:
         encoded_model = "/".join(quote(part, safe="") for part in model.split("/"))
         response = self._request("GET", f"models/{encoded_model}/endpoints")
         payload = self._json(response, "model capability response")
-        endpoints = payload.get("data", {}).get("endpoints")
+        data = payload.get("data")
+        endpoints = data.get("endpoints") if isinstance(data, dict) else None
         if not isinstance(endpoints, list):
             raise GatewayDiagnosticError(
                 "model capability response has no endpoint list"
