@@ -8,7 +8,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 
-from rag.application.sync import SyncCorpus
+from rag.application.sync import SyncCorpus, SyncExecutionError
 from rag.domain import (
     Chunk,
     Document,
@@ -518,7 +518,7 @@ def test_successful_documents_advance_while_missing_deletion_is_deferred(
     }
 
 
-def test_failure_free_sync_removes_missing_documents(tmp_path: Path) -> None:
+def test_empty_corpus_removes_documents_only_when_allowed(tmp_path: Path) -> None:
     removed = version(tmp_path / "removed.pdf", "a")
     source = MutableSource([removed])
     index = QdrantChunkIndex(tmp_path / "state")
@@ -528,7 +528,10 @@ def test_failure_free_sync_removes_missing_documents(tmp_path: Path) -> None:
     sync.synchronize()
 
     source.documents = []
-    report = sync.synchronize()
+    with pytest.raises(SyncExecutionError, match="holds 1 document;"):
+        sync.synchronize()
+    assert [item.document_id for item in index.inventory()] == [removed.id]
+    report = sync.synchronize(allow_empty_corpus=True)
 
     assert report.failures == ()
     assert report.changes[0].action is SyncAction.REMOVE

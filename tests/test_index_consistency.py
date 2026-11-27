@@ -6,6 +6,7 @@ Qdrant and the CLI are real.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
@@ -273,3 +274,84 @@ def test_failed_reembedding_keeps_the_usable_version(
     assert "embedding: RouterAI document embedding failed" in result.stderr
     assert "upstream detail" not in result.output
     assert indexed_texts(tmp_path / "state") == before
+
+
+def test_missing_corpus_directory_fails_without_touching_the_index(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "doc.pdf", ["alpha evidence"])
+    assert sync(write_config(tmp_path, corpus)).exit_code == 0
+
+    typo = tmp_path / "corpsu"
+    result = sync(write_config(tmp_path, typo))
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        f"error: corpus directory does not exist or is not a directory: {typo}\n"
+    )
+    assert indexed_texts(tmp_path / "state") == ["alpha evidence"]
+
+
+unreadable = pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs enforced permissions"
+)
+
+
+@unreadable
+def test_unreadable_subdirectory_fails_and_names_it(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    hidden = corpus / "sub"
+    hidden.mkdir()
+    make_pdf(corpus / "top.pdf", ["alpha top"])
+    make_pdf(hidden / "inner.pdf", ["alpha inner"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+
+    hidden.chmod(0o000)
+    try:
+        result = sync(config)
+    finally:
+        hidden.chmod(0o755)
+
+    assert result.exit_code == 1
+    assert result.stderr == f"error: cannot read the configured corpus: {hidden}\n"
+    assert indexed_texts(tmp_path / "state") == ["alpha inner", "alpha top"]
+
+
+@unreadable
+def test_unreadable_pdf_fails_and_names_it(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    locked = corpus / "locked.pdf"
+    make_pdf(locked, ["alpha evidence"])
+    locked.chmod(0o000)
+    try:
+        result = sync(write_config(tmp_path, corpus))
+    finally:
+        locked.chmod(0o644)
+
+    assert result.exit_code == 1
+    assert result.stderr == f"error: cannot read the configured corpus: {locked}\n"
+
+
+def test_empty_corpus_keeps_the_index_unless_explicitly_allowed(
+    tmp_path: Path, corpus: Path, embeddings: FakeOpenAIEmbeddings
+) -> None:
+    make_pdf(corpus / "a.pdf", ["alpha first"])
+    make_pdf(corpus / "b.pdf", ["alpha second"])
+    config = write_config(tmp_path, corpus)
+    assert sync(config).exit_code == 0
+    for pdf in corpus.iterdir():
+        pdf.unlink()
+
+    refused = sync(config)
+    allowed = sync(config, "--allow-empty-corpus")
+
+    assert refused.exit_code == 1
+    assert refused.stderr == (
+        "error: the corpus has no PDFs but the index holds 2 documents; "
+        "pass --allow-empty-corpus to remove them\n"
+    )
+    assert allowed.exit_code == 0
+    assert indexed_texts(tmp_path / "state") == []

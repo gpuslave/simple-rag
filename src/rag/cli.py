@@ -124,11 +124,20 @@ def sync_command(
         bool,
         typer.Option("--dry-run", help="Preview changes without modifying Qdrant."),
     ] = False,
+    allow_empty_corpus: Annotated[
+        bool,
+        typer.Option(
+            "--allow-empty-corpus",
+            help="Let a corpus without PDFs remove every indexed document.",
+        ),
+    ] = False,
 ) -> None:
     """Synchronize PDFs from the authoritative corpus into local Qdrant."""
     try:
         config = load_config(config_path)
-        report = _build_synchronizer(config).synchronize(dry_run=dry_run)
+        report = _build_synchronizer(config).synchronize(
+            dry_run=dry_run, allow_empty_corpus=allow_empty_corpus
+        )
     except (ConfigurationError, SyncExecutionError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from None

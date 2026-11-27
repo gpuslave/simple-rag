@@ -86,6 +86,8 @@ just sync rag.toml --json
 
 Each question is independent. Run `sync` again after adding, changing, or removing PDFs. The configured corpus is authoritative, so a successful synchronization also removes indexed documents that no longer exist in the corpus directory. Use `--dry-run` before applying uncertain changes.
 
+A missing or unreadable corpus directory is an error, never an empty corpus. If the corpus holds no PDFs while the index still holds documents, `sync` refuses to run; pass `--allow-empty-corpus` to remove them all.
+
 ## Container image
 
 SemVer releases are published to GitHub Container Registry for Linux on AMD64 and ARM64. The image contains Python, the application, locked runtime dependencies, and a default configuration for `/data/corpus` and `/data/state`. It never contains API credentials, PDFs, or an index.
@@ -159,6 +161,7 @@ Run `just` to list all available commands.
 | `just doctor rag.toml` | Check paths, credentials, and model availability. |
 | `just sync rag.toml --dry-run` | Preview corpus changes. |
 | `just sync rag.toml` | Synchronize PDFs into the local index. |
+| `just sync rag.toml --allow-empty-corpus` | Empty the index when the corpus has no PDFs. |
 | `just ask "Question" rag.toml` | Answer a question with page references. |
 | `just ask "Question" rag.toml --json` | Return the validated answer as JSON. |
 

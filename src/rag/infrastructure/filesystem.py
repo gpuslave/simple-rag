@@ -14,10 +14,15 @@ class LocalCorpusSource:
         self._corpus_path = corpus_path
 
     def discover(self) -> tuple[Document, ...]:
+        if not self._corpus_path.is_dir():
+            raise CorpusSourceError(
+                "corpus directory does not exist or is not a directory: "
+                f"{self._corpus_path}"
+            )
         try:
             candidates: list[Path] = []
             for root, directories, filenames in os.walk(
-                self._corpus_path, followlinks=False
+                self._corpus_path, onerror=_raise, followlinks=False
             ):
                 root_path = Path(root)
                 directories[:] = [
@@ -47,7 +52,15 @@ class LocalCorpusSource:
                 )
             return tuple(documents)
         except OSError as exc:
-            raise CorpusSourceError("cannot read the configured corpus") from exc
+            raise CorpusSourceError(
+                f"cannot read the configured corpus: {exc.filename or self._corpus_path}"
+            ) from exc
+
+
+def _raise(error: OSError) -> None:
+    # os.walk skips unreadable directories by default, which would make their
+    # PDFs look deleted.
+    raise error
 
 
 def _content_sha256(path: Path) -> str:

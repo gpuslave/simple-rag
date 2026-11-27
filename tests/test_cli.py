@@ -57,7 +57,9 @@ class StubSynchronizer:
         self.report = report
         self.dry_run = False
 
-    def synchronize(self, *, dry_run: bool = False) -> SyncReport:
+    def synchronize(
+        self, *, dry_run: bool = False, allow_empty_corpus: bool = False
+    ) -> SyncReport:
         self.dry_run = dry_run
         return self.report
 

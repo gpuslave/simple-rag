@@ -58,7 +58,9 @@ class SyncCorpus:
         self._embeddings = embeddings
         self._index = index
 
-    def synchronize(self, *, dry_run: bool = False) -> SyncReport:
+    def synchronize(
+        self, *, dry_run: bool = False, allow_empty_corpus: bool = False
+    ) -> SyncReport:
         try:
             documents = tuple(self._source.discover())
             inventory = tuple(self._index.inventory())
@@ -70,6 +72,13 @@ class SyncCorpus:
         )
         for version in inventory:
             versions_by_document[version.document_id].append(version)
+        if not documents and versions_by_document and not allow_empty_corpus:
+            count = len(versions_by_document)
+            raise SyncExecutionError(
+                f"the corpus has no PDFs but the index holds {count} "
+                f"document{'' if count == 1 else 's'}; "
+                "pass --allow-empty-corpus to remove them"
+            )
 
         results = [
             self._sync_document(
