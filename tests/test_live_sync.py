@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from rag.infrastructure.filesystem import LocalCorpusSource
 from rag.infrastructure.pdf import PyMuPdfExtractor
 from rag.infrastructure.qdrant import QdrantChunkIndex
 
+SAMPLE = Path(__file__).parents[1] / "examples" / "lesson01.pdf"
+
 
 @pytest.mark.live
 def test_live_routerai_sync_persists_sample_and_skips_second_embedding(
@@ -22,8 +25,13 @@ def test_live_routerai_sync_persists_sample_and_skips_second_embedding(
     if not api_key:
         pytest.skip("ROUTERAI_API_KEY is not configured")
 
+    # A fixed one-document corpus keeps the paid calls and the assertions stable
+    # when more PDFs are added to examples/.
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    shutil.copy(SAMPLE, corpus / SAMPLE.name)
     config = AppConfig(
-        corpus_path=Path("examples"),
+        corpus_path=corpus,
         generation_model="z-ai/glm-5.3-flash",
         embedding_model="baai/bge-m3",
         state_path=tmp_path / "state",
