@@ -1,4 +1,5 @@
-set dotenv-filename := ".env.example"
+# Load .env when it exists; a variable already exported in the shell wins.
+set dotenv-load
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # List available commands when `just` is run without arguments.

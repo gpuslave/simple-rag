@@ -149,7 +149,6 @@ activemq-data/
 
 # Environments
 .env
-.env.example
 .envrc
 .venv
 rag.toml

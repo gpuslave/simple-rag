@@ -36,12 +36,14 @@ nix develop
 just setup
 ```
 
-Create a local configuration and set your API key:
+Create a local configuration and an environment file for your API key:
 
 ```bash
 cp rag.toml.example rag.toml
-export ROUTERAI_API_KEY='your-api-key'
+cp .env.example .env
 ```
+
+Set `ROUTERAI_API_KEY` in `.env`, which git ignores. `just` and Docker Compose read this file; a variable already exported in your shell takes precedence.
 
 Edit `rag.toml` so that `[corpus].path` points to the directory containing your PDFs, then verify the complete setup:
 
@@ -120,14 +122,11 @@ To override the built-in configuration, mount a TOML file at `/app/rag.toml`. It
 
 ## Docker Compose
 
-Compose provides the same mounts and runtime hardening with shorter commands. Select the host corpus through `RAG_CORPUS_PATH`; it defaults to `./examples`.
+Compose provides the same mounts and runtime hardening with shorter commands. It reads `ROUTERAI_API_KEY` and `RAG_CORPUS_PATH` from your shell or from `.env` (see [Development setup](#development-setup)). `RAG_CORPUS_PATH` selects the host corpus and defaults to `./examples`.
 
 Build the image locally and run the CLI:
 
 ```bash
-export ROUTERAI_API_KEY='your-api-key'
-export RAG_CORPUS_PATH="$PWD/examples"
-
 docker compose build
 docker compose run --rm rag doctor
 docker compose run --rm rag sync --dry-run
